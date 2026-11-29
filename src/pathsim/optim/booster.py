@@ -45,7 +45,8 @@ class ConnectionBooster:
 
 
     def __bool__(self):
-        return len(self.connections) > 0
+        """The booster is active as long as the connection it wraps is active"""
+        return bool(self.connection)
 
 
     def get(self):
