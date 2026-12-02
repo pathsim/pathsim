@@ -1008,6 +1008,28 @@ class FullyImplicitDAE(Block):
         return self.engine.step(self._xdot, dt)
 
 
+
+def _diag(values):
+    """Sparse diagonal matrix as 'dia_array'.
+
+    Array counterpart of 'scipy.sparse.diags' and 'scipy.sparse.identity', which
+    return sparse matrices (and a sparse matrix times a sparse array silently
+    gives a sparse matrix again).
+
+    Parameters
+    ----------
+    values : array[float]
+        diagonal entries
+
+    Returns
+    -------
+    D : scipy.sparse.dia_array, shape (n, n)
+        diagonal matrix with the entries 'values' on the main diagonal
+    """
+    values = np.atleast_1d(values).astype(float)
+    return sp.dia_array((values[None, :], [0]), shape=(values.size, values.size))
+
+
 class SparseLinearDAE(Block):
     """Large sparse linear differential-algebraic equation (DAE) system.
 
@@ -1021,7 +1043,8 @@ class SparseLinearDAE(Block):
         \\end{align}
 
     where :math:`S_1`, :math:`S_2`, :math:`B`, :math:`C` and :math:`D` are ``scipy.sparse``
-    matrices and :math:`S_2` is generally singular, so the algebraic rows
+    arrays (sparse matrices are converted to ``csr_array`` / ``csc_array``) and
+    :math:`S_2` is generally singular, so the algebraic rows
     (rows without derivatives) are constraints.
 
     The system is never converted to a dense matrix. The nonzero rows
@@ -1097,25 +1120,25 @@ class SparseLinearDAE(Block):
         R, C = 1e3, 1e-6
 
         #v1 = u,  v2 - v1 + R i = 0,  C dv2/dt - i = 0
-        S1 = sp.csr_matrix([[1., 0., 0.], [-1., 1., R], [0., 0., -1.]])
-        S2 = sp.csr_matrix([[0., 0., 0.], [0., 0., 0.], [0., C, 0.]])
-        B  = sp.csr_matrix([[1.], [0.], [0.]])
+        S1 = sp.csr_array([[1., 0., 0.], [-1., 1., R], [0., 0., -1.]])
+        S2 = sp.csr_array([[0., 0., 0.], [0., 0., 0.], [0., C, 0.]])
+        B  = sp.csr_array([[1.], [0.], [0.]])
 
-        rc = SparseLinearDAE(S1, S2, B, C=sp.csr_matrix([[0., 1., 0.]]))
+        rc = SparseLinearDAE(S1, S2, B, C=sp.csr_array([[0., 1., 0.]]))
 
     Parameters
     ----------
-    S1 : scipy.sparse matrix, shape (n, n)
+    S1 : scipy.sparse array, shape (n, n)
         matrix of the non-differentiated states
-    S2 : scipy.sparse matrix, shape (n, n)
+    S2 : scipy.sparse array, shape (n, n)
         matrix of the differentiated states, may be singular
-    B : scipy.sparse matrix, shape (n, nu)
+    B : scipy.sparse array, shape (n, nu)
         input matrix, one column per block input. For circuits with several
         sources this is the superposition of the unit sources, :math:`B\\,u =
         \\sum_k u_k b_k`
-    C : scipy.sparse matrix, shape (ny, n), None
+    C : scipy.sparse array, shape (ny, n), None
         output matrix, the full state :math:`y = x` is the output if `None`
-    D : scipy.sparse matrix, shape (ny, nu), None
+    D : scipy.sparse array, shape (ny, nu), None
         direct feedthrough matrix from the inputs to the outputs, zero if `None`
     initial_value : array[float], None
         initial value of the differential states :math:`d`, zeros if `None`
@@ -1160,8 +1183,8 @@ class SparseLinearDAE(Block):
         super().__init__()
 
         #system matrices
-        S1 = sp.csc_matrix(S1, dtype=float)
-        S2 = sp.csr_matrix(S2, dtype=float)
+        S1 = sp.csc_array(S1, dtype=float)
+        S2 = sp.csr_array(S2, dtype=float)
         S2.eliminate_zeros()
         n = S1.shape[0]
 
@@ -1170,17 +1193,17 @@ class SparseLinearDAE(Block):
                 f"S1 and S2 must be square and equally sized but are {S1.shape}, {S2.shape}"
                 )
 
-        B = sp.csr_matrix(B, dtype=float)
+        B = sp.csr_array(B, dtype=float)
         if B.shape[0] != n:
             raise ValueError(f"B must have {n} rows but has {B.shape[0]}")
 
-        C = sp.identity(n, format="csr") if C is None else sp.csr_matrix(C, dtype=float)
+        C = _diag(np.ones(n)).tocsr() if C is None else sp.csr_array(C, dtype=float)
         if C.shape[1] != n:
             raise ValueError(f"C must have {n} columns but has {C.shape[1]}")
 
         self.n, self.nu, self.ny = n, B.shape[1], C.shape[0]
 
-        D = sp.csr_matrix((self.ny, self.nu)) if D is None else sp.csr_matrix(D, dtype=float)
+        D = sp.csr_array((self.ny, self.nu)) if D is None else sp.csr_array(D, dtype=float)
         if D.shape != (self.ny, self.nu):
             raise ValueError(f"D must have shape {(self.ny, self.nu)} but has {D.shape}")
 
@@ -1201,8 +1224,8 @@ class SparseLinearDAE(Block):
         #This is an exact reformulation, S2 = P0 S2r = (P0 Dn) (Dn^-1 S2r)
         S2r = S2[rows]
         self._dscale = np.sqrt(np.asarray(S2r.multiply(S2r).sum(axis=1)).ravel())
-        self._S2r = sp.diags(1.0 / self._dscale) @ S2r
-        self._P = sp.csr_matrix((self._dscale, (rows, np.arange(nd))), shape=(n, nd))
+        self._S2r = _diag(1.0 / self._dscale) @ S2r
+        self._P = sp.csr_array((self._dscale, (rows, np.arange(nd))), shape=(n, nd))
 
         #constant sparse system [[S1, P], [S2r, 0]] [x, dd] = [B u, d]
         K = sp.bmat([[S1, self._P], [self._S2r, None]], format="csc")
@@ -1369,7 +1392,7 @@ class SparseLinearDAE(Block):
         lu = self._lu_newton.get(c)
         if lu is None:
             Kc = sp.bmat(
-                [[self.S1, self._P], [self._S2r, -c * sp.identity(self.nd)]],
+                [[self.S1, self._P], [self._S2r, _diag(np.full(self.nd, -c))]],
                 format="csc"
                 )
             lu = _factorize_sparse(Kc)
