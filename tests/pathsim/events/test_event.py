@@ -111,6 +111,31 @@ class TestEvent(unittest.TestCase):
             self.assertEqual(len(e), t+1)
 
 
+class TestEventIcon(unittest.TestCase):
+    """
+    Test the icons of events, read like the icons of blocks
+    """
+
+    def test_core_events(self):
+
+        from pathsim.events import ZeroCrossing, ZeroCrossingUp, ZeroCrossingDown, Schedule, ScheduleList, Condition
+
+        for cls in (ZeroCrossing, ZeroCrossingUp, ZeroCrossingDown, Schedule, ScheduleList, Condition):
+            with self.subTest(event=cls.__name__):
+                self.assertTrue(cls.icon().startswith("<svg"))
+
+
+    def test_base_and_subclass_have_no_icon(self):
+
+        from pathsim.events import ZeroCrossing
+
+        class MyZeroCrossing(ZeroCrossing):
+            pass
+
+        self.assertIsNone(Event.icon())
+        self.assertIsNone(MyZeroCrossing.icon())
+
+
 # RUN TESTS LOCALLY ====================================================================
 
 if __name__ == '__main__':

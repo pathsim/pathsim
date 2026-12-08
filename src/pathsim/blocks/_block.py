@@ -10,14 +10,11 @@
 
 # IMPORTS ===============================================================================
 
-import sys
 import inspect
 import numpy as np
 
-from pathlib import Path
-from functools import lru_cache
-
 from ..utils.deprecation import deprecated
+from ..utils.icons import icon
 from ..utils.register import Register
 from ..utils.portreference import PortReference
 from ..optim.operator import DynamicOperator
@@ -325,17 +322,9 @@ class Block:
 
 
     @classmethod
-    @lru_cache()
     def icon(cls):
-        """SVG icon of the block for graphical editors such as PathView.
-
-        The icon is read from 'icons/<ClassName>.svg' in the top level package
-        that defines the block, so toolboxes ship icons for their blocks by
-        placing them in their own 'icons' directory. Subclasses dont inherit
-        the icon of their parent class.
-
-        Icons use a '0 0 96 64' viewBox and draw with 'currentColor', so the
-        editor sets their color.
+        """SVG icon of the block for graphical editors such as PathView, see
+        :func:`.icons.icon`.
 
         Returns
         -------
@@ -343,14 +332,7 @@ class Block:
             SVG markup of the icon, 'None' if the package has no icon for
             the block
         """
-        package = sys.modules.get(cls.__module__.split(".")[0])
-        path = getattr(package, "__file__", None)
-        if path is None:
-            return None
-        icon_file = Path(path).parent / "icons" / f"{cls.__name__}.svg"
-        if not icon_file.is_file():
-            return None
-        return icon_file.read_text(encoding="utf-8")
+        return icon(cls)
 
 
     # methods for visualization ---------------------------------------------------------

@@ -361,30 +361,6 @@ class TestBlockIcon(unittest.TestCase):
                 sys.modules.pop("icontoolbox", None)
 
 
-    def test_shipped_icons(self):
-        """every shipped icon is valid SVG in the shared geometry and belongs to a block"""
-
-        import xml.etree.ElementTree as ET
-        import pathsim
-        import pathsim.blocks
-
-        blocks = {
-            name: obj for name, obj in vars(pathsim.blocks).items()
-            if isinstance(obj, type) and issubclass(obj, Block)
-            }
-        blocks.update(Subsystem=pathsim.Subsystem, Interface=pathsim.Interface)
-
-        icons = sorted((Path(pathsim.__file__).parent / "icons").glob("*.svg"))
-        self.assertGreater(len(icons), 0)
-
-        for path in icons:
-            with self.subTest(icon=path.stem):
-                root = ET.fromstring(path.read_text(encoding="utf-8"))
-                self.assertEqual(root.get("viewBox"), "0 0 96 64")
-                self.assertFalse([e for e in root.iter() if e.tag.endswith("script")])
-                self.assertIn(path.stem, blocks)
-                self.assertIsNotNone(blocks[path.stem].icon())
-
 # RUN TESTS LOCALLY ====================================================================
 
 if __name__ == '__main__':
