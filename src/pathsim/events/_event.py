@@ -12,6 +12,7 @@
 import numpy as np
 
 from .. _constants import EVT_TOLERANCE
+from ..utils.icons import icon
 
 
 # EVENT MANAGER CLASS ===================================================================
@@ -106,6 +107,20 @@ class Event:
 
     def __bool__(self):
         return self._active
+
+
+    @classmethod
+    def icon(cls):
+        """SVG icon of the event for graphical editors such as PathView, see
+        :func:`.icons.icon`.
+
+        Returns
+        -------
+        icon : str | None
+            SVG markup of the icon, 'None' if the package has no icon for
+            the event
+        """
+        return icon(cls)
 
 
     # external methods ------------------------------------------------------------------
