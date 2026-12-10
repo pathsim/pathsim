@@ -81,7 +81,7 @@ def _factorize_sparse(A):
 
     Parameters
     ----------
-    A : scipy.sparse.csc_matrix
+    A : scipy.sparse.csc_array
         Newton matrix
 
     Returns
@@ -368,7 +368,7 @@ class NewtonAnderson(Anderson):
     number of fixed-point iterations per timestep.  Without a Jacobian the
     solver falls back to pure Anderson acceleration.
 
-    The Jacobian can be a dense array, a ``scipy.sparse`` matrix (the Newton
+    The Jacobian can be a dense array, a ``scipy.sparse`` array or matrix (the Newton
     matrix then stays sparse and is factorized with a cached sparse LU) or a
     :class:`.NewtonOperator`, a matrix-free Jacobian that solves its own Newton
     system, which is meant for blocks whose Jacobian is dense but cheap to
@@ -532,7 +532,7 @@ class NewtonAnderson(Anderson):
             current solution (flat)
         _res : np.ndarray
             fixed-point residual 'g - x' (flat)
-        jac : scipy.sparse matrix
+        jac : scipy.sparse array or matrix
             evaluation of jacobian of 'g'
 
         Returns
@@ -542,7 +542,9 @@ class NewtonAnderson(Anderson):
         res : float
             residual norm
         """
-        _A = sp.csc_matrix(jac) - sp.identity(len(_res), format="csc")
+        _n = len(_res)
+        _I = sp.dia_array((np.ones((1, _n)), [0]), shape=(_n, _n))
+        _A = (sp.csc_array(jac) - _I).tocsc()
 
         #reuse the cached factorization while the Newton matrix is unchanged
         if self._A is None or not sp.issparse(self._A) or _A.shape != self._A.shape \
