@@ -641,7 +641,7 @@ class ExplicitSolver(Solver):
         time = time_start
 
         #step until duration is reached
-        while time_end - time > 1e-12 * max(1.0, abs(time_end)):
+        while time_end - time > TOLERANCE:
 
             #shorten the last step to land on the end time
             if time + dt > time_end:
@@ -901,7 +901,7 @@ class ImplicitSolver(Solver):
         time = time_start
 
         #step until duration is reached
-        while time_end - time > 1e-12 * max(1.0, abs(time_end)):
+        while time_end - time > TOLERANCE:
 
             #shorten the last step to land on the end time
             if time + dt > time_end:
