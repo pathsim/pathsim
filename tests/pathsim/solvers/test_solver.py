@@ -88,6 +88,13 @@ class ExplicitSolverTest(unittest.TestCase):
         self.assertGreater(len(times), 1)
         self.assertEqual(times[0], 0)
 
+    def test_integrate_ends_at_time_end(self):
+        def func(x, t):
+            return -x
+        times, _ = self.solver.integrate(func, time_start=0, time_end=1, dt=0.3)
+        self.assertEqual(len(times), 5)
+        self.assertEqual(times[-1], 1)
+
 
 class ImplicitSolverTest(unittest.TestCase):
     """
@@ -104,6 +111,15 @@ class ImplicitSolverTest(unittest.TestCase):
     def test_solve(self):
         error = self.solver.solve(0, 0, 0.1)
         self.assertEqual(error, 0.0)
+
+    def test_integrate_ends_at_time_end(self):
+        def func(x, t):
+            return -x
+        def jac(x, t):
+            return -1
+        times, _ = self.solver.integrate(func, jac, time_start=0, time_end=1, dt=0.3)
+        self.assertEqual(len(times), 5)
+        self.assertEqual(times[-1], 1)
 
 
 # RUN TESTS LOCALLY ====================================================================
