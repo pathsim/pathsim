@@ -641,7 +641,11 @@ class ExplicitSolver(Solver):
         time = time_start
 
         #step until duration is reached
-        while time < time_end + dt:
+        while time_end - time > TOLERANCE:
+
+            #shorten the last step to land on the end time
+            if time + dt > time_end:
+                dt = time_end - time
 
             #perform single timestep
             success, _, scale = self.integrate_singlestep(func, time, dt)
@@ -897,7 +901,11 @@ class ImplicitSolver(Solver):
         time = time_start
 
         #step until duration is reached
-        while time < time_end + dt:
+        while time_end - time > TOLERANCE:
+
+            #shorten the last step to land on the end time
+            if time + dt > time_end:
+                dt = time_end - time
 
             #integrate for single timestep
             success, _, scale = self.integrate_singlestep(
