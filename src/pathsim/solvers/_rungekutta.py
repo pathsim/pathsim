@@ -344,6 +344,9 @@ class DiagonallyImplicitRungeKutta(ImplicitSolver):
         if self.is_first_stage() and self.BT[0] is None:
             self.Ks[self.stage] = f
 
+        #the next stage solves a different implicit equation
+        self.opt.reset()
+
         #last stage, stiffly accurate and error control
         if self.is_last_stage():
 
