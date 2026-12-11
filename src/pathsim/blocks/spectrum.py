@@ -103,7 +103,7 @@ class Spectrum(Block):
     """
 
     #continuous states, integrated by the engine from 'initial_value'
-    has_engine = True
+    is_dynamic = True
 
     input_port_labels = None
     output_port_labels = {}

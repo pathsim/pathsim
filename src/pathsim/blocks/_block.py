@@ -100,7 +100,7 @@ class Block:
     linearizable : bool
         class level flag that declares whether the block has a valid linear
         state space model, see 'to_statespace'
-    has_engine : bool
+    is_dynamic : bool
         class level flag that declares whether the block has continuous states
         that an integration engine integrates from 'initial_value', see 
         'set_solver'
@@ -126,7 +126,7 @@ class Block:
 
     #blocks with continuous states set this to 'True', they get an integration
     #engine that starts from their 'initial_value', see 'set_solver'
-    has_engine = False
+    is_dynamic = False
 
     def __init__(self):
 
@@ -560,7 +560,7 @@ class Block:
         tolerance if required.
 
         If the block already has an integration engine, it is changed.
-        Blocks without continuous states ('has_engine' is 'False') get no 
+        Blocks without continuous states ('is_dynamic' is 'False') get no 
         engine.
 
         Parameters
@@ -573,7 +573,7 @@ class Block:
             additional args for the solver
         """
         #only blocks with continuous states have an engine
-        if not self.has_engine:
+        if not self.is_dynamic:
             return
 
         #use unified create method - handles both new and existing engine

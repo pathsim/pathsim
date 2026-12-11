@@ -314,7 +314,7 @@ class TestBlock(unittest.TestCase):
         self.assertEqual(len(Block().outputs), 1)
 
 
-    def test_set_solver_has_engine(self):
+    def test_set_solver_is_dynamic(self):
         #only blocks that declare continuous states get an engine, an
         #'initial_value' parameter alone does not make a block dynamic
         class Held(Block):
@@ -323,7 +323,7 @@ class TestBlock(unittest.TestCase):
                 self.initial_value = initial_value
 
         class Integrated(Held):
-            has_engine = True
+            is_dynamic = True
 
         B = Held()
         B.set_solver(SSPRK22, None)

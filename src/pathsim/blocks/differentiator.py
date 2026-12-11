@@ -63,7 +63,7 @@ class Differentiator(Block):
     """
 
     #continuous states, integrated by the engine from 'initial_value'
-    has_engine = True
+    is_dynamic = True
 
     def __init__(self, f_max=1e2):
         super().__init__()

@@ -149,7 +149,7 @@ class SemiExplicitDAE(Block):
     """
 
     #continuous states, integrated by the engine from 'initial_value'
-    has_engine = True
+    is_dynamic = True
 
     def __init__(
         self,
@@ -469,7 +469,7 @@ class MassMatrixDAE(Block):
     """
 
     #continuous states, integrated by the engine from 'initial_value'
-    has_engine = True
+    is_dynamic = True
 
     def __init__(
         self,
@@ -834,7 +834,7 @@ class FullyImplicitDAE(Block):
     """
 
     #continuous states, integrated by the engine from 'initial_value'
-    has_engine = True
+    is_dynamic = True
 
     def __init__(
         self,
@@ -1151,7 +1151,7 @@ class SparseLinearDAE(Block):
     """
 
     #continuous states, integrated by the engine from 'initial_value'
-    has_engine = True
+    is_dynamic = True
 
     #number of cached factorizations of the Newton system (distinct scales 'c')
     _NEWTON_CACHE = 8
