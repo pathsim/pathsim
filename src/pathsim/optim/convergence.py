@@ -114,7 +114,7 @@ class ConvergenceAnalysis:
         condition number of the Newton matrix of every dynamic block that hands a
         Jacobian to its engine, only for 'solve'
     error : str, None
-        reason why there is no linear model
+        reason why there is no analysis, no linear model or no converged eigenvalue
     """
     kind: str
     time: float
@@ -183,7 +183,7 @@ class ConvergenceAnalysis:
             lines = [f"Implicit update equation of [{_blocks}] at t = {self.time:.6f}"]
 
         if self.error is not None:
-            lines.append(f"  no linear model: {self.error}")
+            lines.append(f"  no analysis: {self.error}")
             return "\n".join(lines)
 
         lines.append(f"  spectral radius of the iteration: {self.radius:.3e}")
