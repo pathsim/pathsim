@@ -58,7 +58,7 @@ def _do_reinit(block):
     # restore engine
     if engine is not None:
         old_dim = len(engine)
-        new_dim = len(np.atleast_1d(block.initial_value)) if hasattr(block, 'initial_value') else 0
+        new_dim = len(np.atleast_1d(block.initial_value))
 
         if old_dim == new_dim:
             # same dimension - restore the entire engine
