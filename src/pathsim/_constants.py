@@ -48,8 +48,9 @@ CNV_EIGENVALUES = 6                 # eigenvalues of largest magnitude from the 
 CNV_EIGENVALUE_TOL = 1e-6
 
 # restarts of the arnoldi iteration, about 14 products each. The random chain above
-# needs less than 100, the chain of identical blocks about 4700 at 1e-6 (19 s), it
-# stops after 1000 (about 4 s) with the eigenvalues that converged until then
+# needs less than 100. A non-normal chain of 10000 unknowns (diagonal 0.5 + 0.4 r,
+# subdiagonal 0.4) does not converge in 1.4 million products (154 s), with this
+# limit it stops after 14000 products (1.6 s) with the eigenvalues converged until then
 CNV_EIGENVALUE_MAXITER = 1000
 
 CNV_SUMMARY_ENTRIES = 10   # largest entries per list in the summary of an analysis
