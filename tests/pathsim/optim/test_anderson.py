@@ -11,6 +11,7 @@
 
 import unittest
 import numpy as np
+import scipy.sparse as sp
 
 from pathsim.optim.anderson import (
     Anderson,
@@ -19,6 +20,7 @@ from pathsim.optim.anderson import (
     _factorize,
     _singular_step
     )
+from pathsim.optim.jacobian import NewtonOperator
 
 
 class TestAnderson(unittest.TestCase):
@@ -184,6 +186,17 @@ class TestNewtonAnderson(unittest.TestCase):
             x, _ = naa.step(x, A @ x + b, A)
         np.testing.assert_allclose(x, x_star, atol=1e-12)
 
+    def test_first_step_keeps_newton_iterate(self):
+        #without history the anderson step on the newton iterate returns it,
+        #and not the fixed-point update 'g' of the previous iterate
+        A = np.array([[-1e6, 0.5], [0.0, -2.0]])
+        b = np.array([1e6, -2.0])
+        x = np.zeros(2)
+        for J in [A, A[:1, :1]]:
+            n = len(J)
+            y, _ = NewtonAnderson().step(x[:n], J @ x[:n] + b[:n], J)
+            np.testing.assert_allclose(y, np.linalg.solve(np.eye(n) - J, b[:n]), rtol=1e-12)
+
     def test_solve_scalar_equation(self):
         # Solve x = cos(x)
         naa = NewtonAnderson(m=5, tolerance_abs=1e-10, tolerance_rel=0.0)
@@ -223,6 +236,35 @@ class TestNewtonAnderson(unittest.TestCase):
         #different matrix -> new factorization
         naa._newton(x, g, jac + np.eye(2))
         self.assertIsNot(naa._lu, cached)
+
+    def test_error_is_newton_correction(self):
+        #with a jacobian the deviation of the iterate is the newton correction,
+        #in the dense, sparse, operator and scalar paths
+        x = np.array([1.0, -2.0, 0.5])
+        g = np.array([0.3, 0.1, -0.4])
+        jac = np.array([[-2e6, 1.0, 0.0], [0.0, -3.0, 1.0], [1.0, 0.0, -2.0]])
+        dx = np.linalg.solve(jac - np.eye(3), g - x)
+        op = NewtonOperator(lambda c, r: np.linalg.solve(c * jac - np.eye(3), r), shape=(3, 3))
+        for J in [jac, sp.csc_matrix(jac), op]:
+            naa = NewtonAnderson()
+            _, err = naa._newton(x, g, J)
+            self.assertAlmostEqual(err / naa.error(x, dx), 1.0, places=12)
+        naa = NewtonAnderson()
+        _, err = naa._newton(x[:1], g[:1], jac[:1, :1])
+        self.assertAlmostEqual(err / naa.error(x[:1], (g[:1] - x[:1]) / (jac[0, 0] - 1.0)), 1.0, places=12)
+
+    def test_error_singular_newton_matrix_is_residual(self):
+        #where the newton matrix is singular there is no correction and the
+        #residual is measured, an integrator at steady state 'g = x + u' with
+        #'u != 0' is not converged
+        x = np.array([0.0, 0.0])
+        g = np.array([1e-3, 1e-3])
+        jac = np.array([[1.0 - 50.0, 0.0], [0.0, 1.0]])
+        naa = NewtonAnderson()
+        _, err = naa._newton(x, g, jac)
+        self.assertAlmostEqual(err / naa.error(x, [0.0, 1e-3]), 1.0, places=12)
+        _, err = naa._newton(x[:1], g[:1], np.array([[1.0]]))
+        self.assertAlmostEqual(err / naa.error(x[:1], g[:1]), 1.0, places=12)
 
     def test_newton_cache_cleared_on_reset(self):
         naa = NewtonAnderson()
@@ -316,13 +358,16 @@ class TestSingularNewtonMatrix(unittest.TestCase):
         """the correction stays finite where 'lu_solve' would give inf/nan"""
 
         A = np.array([[-50.0, 0.0], [0.0, 0.0]])
-        dx = _singular_step(A, np.array([1.0, 0.382]))
+        dx, rest = _singular_step(A, np.array([1.0, 0.382]))
 
         self.assertTrue(np.all(np.isfinite(dx)))
 
         #newton on the range, no correction on the null space
         self.assertAlmostEqual(dx[0], 1.0 / -50.0, places=12)
         self.assertAlmostEqual(dx[1], 0.0, places=12)
+
+        #the residual outside the range is left
+        np.testing.assert_allclose(rest, [0.0, 0.382], atol=1e-15)
 
 
     def test_newton_step_survives_singular_jacobian(self):

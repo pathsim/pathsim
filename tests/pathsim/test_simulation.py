@@ -47,7 +47,7 @@ from pathsim.events._event import Event
 from pathsim.exceptions import StopSimulation, TimestepError
 from pathsim.events import ZeroCrossing
 from pathsim.blocks import WhiteNoise, Spectrum
-from pathsim.solvers import EUF, RK4, BDF2, BDF3, GEAR32, GEAR52A, ESDIRK43, RKCK54
+from pathsim.solvers import EUF, EUB, RK4, BDF2, BDF3, GEAR32, GEAR52A, DIRK3, ESDIRK32, ESDIRK43, ESDIRK54, RKCK54
 
 
 # TESTS ================================================================================
@@ -1548,6 +1548,43 @@ class TestSimulationScaleInvariance(unittest.TestCase):
                         )
                     self.assertAlmostEqual(x, x_ref, places=9)
                     self.assertEqual(steps, steps_ref)
+
+
+class TestSimulationOpposingFlows(unittest.TestCase):
+    """A state that is the small difference of two large opposing flows, the
+    overpressure 'q' of a gas volume with 'dq/dt = k (G - C q)' and 'k = R T / V',
+    with the numbers of one node of a Pd-Ag permeator (q in Pa). The rounding
+    error of the residual of an implicit step is about 'eps h k G', above the
+    tolerance for steps longer than about 1 s, while the Newton correction
+    resolves the state to machine precision (#320)"""
+
+    k, C, G = 7.655e7, 1e-2, 0.048
+
+    def _run(self, Solver, dt, adaptive, **kwargs):
+        src = Constant(self.G)
+        ode = ODE(
+            lambda x, u, t: self.k * (u - self.C * x), 0.0,
+            lambda x, u, t: -self.k * self.C * np.eye(1)
+            )
+        sim = Simulation(
+            [src, ode], [Connection(src, ode)], Solver=Solver, dt=dt, log=False, **kwargs
+            )
+        sim.run(200, adaptive=adaptive)
+        return sim, ode.engine.get()[0]
+
+    def test_implicit_solves_converge(self):
+        #fixed steps of 20 s, every implicit solve converges
+        for Solver in [EUB, BDF2, GEAR52A, DIRK3, ESDIRK32, ESDIRK43, ESDIRK54]:
+            with self.subTest(Solver.__name__):
+                sim, _ = self._run(Solver, 20.0, False, diagnostics="history")
+                for snapshot in sim.diagnostics_history:
+                    self.assertLessEqual(max(snapshot.solve_residuals.values()), 1.0)
+
+    def test_steady_overpressure(self):
+        #the steady overpressure 'G / C' within the fixed-point tolerance
+        _, q = self._run(ESDIRK43, 0.01, True)
+        q_ss = self.G / self.C
+        self.assertLessEqual(abs(q - q_ss), SIM_TOLERANCE_FPI + SIM_TOLERANCE_FPI_REL * q_ss)
 
 
 # RUN TESTS LOCALLY ====================================================================

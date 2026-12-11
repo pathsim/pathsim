@@ -170,6 +170,14 @@ class DiagonallyImplicitRungeKutta(ImplicitSolver):
 
     Extensions and checks to also handle explicit first stages (ESDIRK) 
     and additional final evaluation coefficients (not stiffly accurate)
+
+    The slope of an implicit stage is the right hand side at the solved stage
+    value, which 'step' receives, and not the one at the last iterate of the
+    solve. With a Jacobian, the solve has converged when the Newton correction
+    is within the tolerance, and the right hand side at the last iterate
+    deviates from the one at the solved stage by the Jacobian times this
+    correction, which is large for a stiff stage and would enter the error
+    estimate and the final evaluation.
     
     Note
     ----
@@ -356,9 +364,9 @@ class DiagonallyImplicitRungeKutta(ImplicitSolver):
             timestep rescale from error controller
         """
 
-        #first stage is explicit -> ESDIRK
-        if self.is_first_stage() and self.BT[0] is None:
-            self.Ks[self.stage] = f
+        #slope at the stage value, explicit first stage (ESDIRK) or solved
+        #implicit stage, see the class docstring
+        self.Ks[self.stage] = f
 
         #the next stage solves a different implicit equation
         self.opt.reset()

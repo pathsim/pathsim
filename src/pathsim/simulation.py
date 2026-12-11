@@ -72,8 +72,10 @@ class Simulation:
     shorter or something similar that prohibits instant time information flow. 
 
     The fixed-point iterations of the algebraic loops and of the implicit update equations 
-    have converged when every residual is within 'tolerance_fpi + tolerance_fpi_rel * |x|', 
-    in the same form as the step size control with 'tolerance_lte_abs' and 'tolerance_lte_rel'.
+    have converged when the deviation of every unknown is within 'tolerance_fpi + tolerance_fpi_rel * |x|', 
+    in the same form as the step size control with 'tolerance_lte_abs' and 'tolerance_lte_rel'. 
+    The deviation is the Newton correction for a block that provides a Jacobian to its engine 
+    and the fixed-point residual otherwise, see 'NewtonAnderson'.
 
     Multiple numerical integrators are implemented in the 'pathsim.solvers' module. 
     The default solver is a fixed timestep 2nd order Strong Stability Preserving Runge Kutta 
