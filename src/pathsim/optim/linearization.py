@@ -127,7 +127,8 @@ def assemble_from_ports(blocks, connections, in_cols, out_rows, t):
     blocks : list[Block]
         all blocks of the system
     connections : list[Connection]
-        all connections of the system
+        all connections of the system, sources and targets that are not in
+        'blocks' are ignored
     in_cols : list[list[tuple[Block, int]]]
         one entry per input column, each holding the (block, input row) pairs
         that this external input drives. Existing incoming connections at
@@ -192,12 +193,17 @@ def assemble_from_ports(blocks, connections, in_cols, out_rows, t):
             C_b[_w, _x] = _C
         D_b[_w, _v] = _D
 
-    #interconnection matrix 'L', broken target ports are left open
+    #interconnection matrix 'L', broken target ports are left open and
+    #endpoints outside of 'blocks' are not part of the assembled system
     L = np.zeros((n_v, n_w))
     for con in connections:
+        if con.source.block not in w_slices:
+            continue
         src_rows = con.source._get_output_indices()
         w_off = w_slices[con.source.block].start
         for trg in con.targets:
+            if trg.block not in v_slices:
+                continue
             v_off = v_slices[trg.block].start
             for src, dst in zip(src_rows, trg._get_input_indices()):
                 if (trg.block, int(dst)) in broken:

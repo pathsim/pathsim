@@ -77,3 +77,44 @@ class LinearizationError(Exception):
         except LinearizationError as e:
             print(f"system is not linearizable: {e}")
     """
+
+
+class ConvergenceError(RuntimeError):
+    """Exception that is raised when a fixed-point iteration of the simulation
+    does not converge, the algebraic loop solve or the steady state solve.
+
+    It carries the linearized analysis of the iteration, which says which part
+    of the system does not converge and why, see 'optim.convergence'. It is a
+    'RuntimeError', so existing handlers keep working.
+
+    Parameters
+    ----------
+    message : str
+        message describing the failure, including the formatted analysis
+    analysis : list[ConvergenceAnalysis]
+        analysis of the parts of the system that the iteration solves
+
+    Attributes
+    ----------
+    analysis : list[ConvergenceAnalysis]
+        analysis of the parts of the system that the iteration solves
+
+    Example
+    -------
+
+    Find the algebraic cycle that does not contract:
+
+    .. code-block:: python
+
+        from pathsim.exceptions import ConvergenceError
+
+        try:
+            Sim.run(10)
+        except ConvergenceError as e:
+            for a in e.analysis:
+                print(a.labels, a.radius, a.distance)
+    """
+
+    def __init__(self, message, analysis=None):
+        super().__init__(message)
+        self.analysis = [] if analysis is None else list(analysis)

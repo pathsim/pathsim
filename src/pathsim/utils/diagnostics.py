@@ -142,8 +142,9 @@ class Diagnostics:
     """Per-timestep convergence diagnostics snapshot.
 
     Populated by the simulation engine after each successful timestep
-    from the three convergence trackers. Provides read-only accessors
-    for the worst offending block or connection.
+    from the three convergence trackers, and when a fixed-point iteration
+    fails with an error. Provides read-only accessors for the worst
+    offending block or connection.
 
     Attributes
     ----------
@@ -159,6 +160,9 @@ class Diagnostics:
         number of implicit solver iterations taken
     step_errors : dict
         per-block adaptive step data (block -> (success, err_norm, scale))
+    analysis : list[ConvergenceAnalysis]
+        linearized analysis of the fixed-point iterations that did not converge
+        since the previous snapshot, see 'optim.convergence'
     """
     time: float = 0.0
     loop_residuals: dict = field(default_factory=dict)
@@ -166,6 +170,7 @@ class Diagnostics:
     solve_residuals: dict = field(default_factory=dict)
     solve_iterations: int = 0
     step_errors: dict = field(default_factory=dict)
+    analysis: list = field(default_factory=list)
 
 
     @staticmethod
@@ -240,5 +245,8 @@ class Diagnostics:
             lines.append(f"\n  Algebraic loop residuals ({self.loop_iterations} iterations):")
             for obj, err in self.loop_residuals.items():
                 lines.append(f"    {self._label(obj)}: {err:.2e}")
+
+        for analysis in self.analysis:
+            lines.append("\n" + analysis.summary())
 
         return "\n".join(lines)

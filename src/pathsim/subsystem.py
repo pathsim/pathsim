@@ -18,6 +18,7 @@ from .blocks._block import Block
 
 from .optim.booster import ConnectionBooster
 from .optim.linearization import assemble_from_ports
+from .optim.convergence import loop_analysis
 
 from .utils.graph import Graph
 from .utils.register import Register
@@ -29,6 +30,8 @@ from ._constants import (
     SIM_TOLERANCE_FPI,
     LOG_ENABLE
     )
+
+from .exceptions import ConvergenceError
 
 
 # IO CLASS ==============================================================================
@@ -930,10 +933,12 @@ class Subsystem(Block):
             if max_err <= self.tolerance_fpi:
                 return
 
-        #not converged -> error
-        raise RuntimeError(
-            "algebraic loop in 'Subsystem' not converged (iters: {}, err: {})".format(
-                self.iterations_max, max_err)
+        #not converged -> error with the linearized analysis of the algebraic cycles
+        analysis = loop_analysis(self.graph, t)
+        raise ConvergenceError(
+            "algebraic loop in 'Subsystem' not converged (iters: {}, err: {})\n\n{}".format(
+                self.iterations_max, max_err, "\n\n".join(a.summary() for a in analysis)),
+            analysis
             )
         
 

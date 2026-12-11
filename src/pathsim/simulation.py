@@ -33,6 +33,7 @@ from ._constants import (
 from .optim.booster import ConnectionBooster
 from .optim.anderson import Anderson
 from .optim.linearization import assemble_statespace
+from .optim.convergence import loop_analysis, solve_analysis
 
 from .utils.graph import Graph
 from .utils.analysis import Timer
@@ -50,7 +51,7 @@ from .blocks.lti import StateSpace
 from .events._event import Event
 
 from .connection import Connection
-from .exceptions import StopSimulation
+from .exceptions import StopSimulation, ConvergenceError
 
 
 # TRANSIENT SIMULATION CLASS ============================================================
@@ -145,7 +146,10 @@ class Simulation:
         convergence diagnostics of the loop solver, the implicit solver and
         the step error control; ´True´ keeps a snapshot of the last successful
         timestep in ´diagnostics´, ´"history"´ in addition keeps the snapshots
-        of all timesteps, see ´diagnostics_history´
+        of all timesteps, see ´diagnostics_history´. A snapshot also carries the
+        linearized analysis of every implicit solve that did not converge since
+        the previous one, including the ones that made an adaptive step fail,
+        see ´optim.convergence´
     solver_kwargs : dict
         additional parameters for numerical solvers such as absolute 
         (´tolerance_lte_abs´) and relative (´tolerance_lte_rel´) tolerance, 
@@ -258,6 +262,9 @@ class Simulation:
 
         #diagnostics history (list of snapshots per timestep)
         self._diagnostics_history = [] if diagnostics == "history" else None
+
+        #analyses of non converged iterations for the next diagnostics snapshot
+        self._analysis = []
 
         #initialize logging 
         logger_mgr = LoggerManager(
@@ -879,6 +886,7 @@ class Simulation:
             self.diagnostics = Diagnostics()
         if self._diagnostics_history is not None:
             self._diagnostics_history.clear()
+        self._analysis.clear()
 
         #evaluate system function
         self._update(self.time)
@@ -1178,14 +1186,18 @@ class Simulation:
                 self._loop_tracker.iterations = iteration
                 return
 
-        #not converged -> error with per-connection details
+        #not converged -> error with per-connection details and the
+        #linearized analysis of the algebraic cycles
         self._loop_tracker.iterations = self.iterations_max
         details = self._loop_tracker.details(lambda b: str(b.connection))
-        _msg = "algebraic loop not converged (iters: {}, err: {:.2e})\n{}".format(
-            self.iterations_max, self._loop_tracker.max_error, "\n".join(details)
+        analysis = loop_analysis(self.graph, t)
+        _msg = "algebraic loop not converged (iters: {}, err: {:.2e})\n{}\n\n{}".format(
+            self.iterations_max, self._loop_tracker.max_error, "\n".join(details),
+            "\n\n".join(a.summary() for a in analysis)
             )
         self.logger.error(_msg)
-        raise RuntimeError(_msg)
+        self._snapshot(t, analysis)
+        raise ConvergenceError(_msg, analysis)
 
 
     def _solve(self, t, dt):
@@ -1294,13 +1306,15 @@ class Simulation:
             with Timer(verbose=False) as T:
                 success, evals, iters = self._solve(self.time, self.dt)
 
-            #catch non convergence
+            #catch non convergence, with the linearized analysis of the solve
             if not success:
                 details = self._solve_tracker.details(lambda b: b.__class__.__name__)
-                _msg = "STEADYSTATE -> FAILED (evals: {}, iters: {}, runtime: {})\n{}".format(
-                    evals, iters, T, "\n".join(details))
+                analysis = solve_analysis(self.blocks, self.connections, self.time, self.dt)
+                _msg = "STEADYSTATE -> FAILED (evals: {}, iters: {}, runtime: {})\n{}\n\n{}".format(
+                    evals, iters, T, "\n".join(details), analysis.summary())
                 self.logger.error(_msg)
-                raise RuntimeError(_msg)
+                self._snapshot(self.time, [analysis])
+                raise ConvergenceError(_msg, [analysis])
 
             #sample result
             self._sample(self.time, self.dt)
@@ -1592,6 +1606,38 @@ class Simulation:
 
 
     # timestepping helpers --------------------------------------------------------
+
+    def _snapshot(self, t, analysis=()):
+        """Update the diagnostics snapshot from the convergence trackers, if
+        diagnostics are enabled, and append it to the history.
+
+        The snapshot takes the analyses of the fixed-point iterations that did
+        not converge since the previous snapshot and the ones given here.
+
+        Parameters
+        ----------
+        t : float
+            time of the snapshot
+        analysis : list[ConvergenceAnalysis]
+            analyses of iterations that did not converge at 't'
+        """
+        if self.diagnostics is None:
+            return
+
+        self.diagnostics = Diagnostics(
+            time=t,
+            loop_residuals=dict(self._loop_tracker.errors),
+            loop_iterations=self._loop_tracker.iterations,
+            solve_residuals=dict(self._solve_tracker.errors),
+            solve_iterations=self._solve_tracker.iterations,
+            step_errors=dict(self._step_tracker.errors),
+            analysis=[*self._analysis, *analysis]
+            )
+        self._analysis.clear()
+
+        if self._diagnostics_history is not None:
+            self._diagnostics_history.append(self.diagnostics)
+
 
     def _revert(self, t):
         """Revert simulation state to previous timestep for adaptive solvers 
@@ -1896,15 +1942,26 @@ class Simulation:
                             #the expected signal to halve the step and
                             #retry. revert silently — same handling as the
                             #LTE failure below. residuals stay available
-                            #via self._solve_tracker for diagnostics.
+                            #via self._solve_tracker for diagnostics, the
+                            #analysis of the solve goes to the next snapshot
+                            if self.diagnostics is not None:
+                                self._analysis.append(solve_analysis(
+                                    self.blocks, self.connections, time_stage, dt
+                                    ))
                             self._revert(self.time)
                             return False, 0.0, 0.5, total_evals + 1, total_solver_its
                         else:
                             #fixed-step: user has no recovery path, log it
+                            #with the linearized analysis of the solve
                             details = self._solve_tracker.details(lambda b: b.__class__.__name__)
+                            analysis = solve_analysis(
+                                self.blocks, self.connections, time_stage, dt
+                                )
+                            if self.diagnostics is not None:
+                                self._analysis.append(analysis)
                             self.logger.warning(
-                                "implicit solver not converged at t={:.6f} (iters: {})\n{}".format(
-                                    time_stage, solver_its, "\n".join(details)))
+                                "implicit solver not converged at t={:.6f} (iters: {})\n{}\n\n{}".format(
+                                    time_stage, solver_its, "\n".join(details), analysis.summary()))
                 elif self.engine.stage > 0 or self._evaluated != time_stage:
                     #explicit: evaluate system equation, unless the first
                     #stage is where the last evaluation still holds
@@ -1945,17 +2002,7 @@ class Simulation:
                 total_evals += 1
 
         #update diagnostics snapshot for this timestep
-        if self.diagnostics is not None:
-            self.diagnostics = Diagnostics(
-                time=time_dt,
-                loop_residuals=dict(self._loop_tracker.errors),
-                loop_iterations=self._loop_tracker.iterations,
-                solve_residuals=dict(self._solve_tracker.errors),
-                solve_iterations=self._solve_tracker.iterations,
-                step_errors=dict(self._step_tracker.errors),
-            )
-            if self._diagnostics_history is not None:
-                self._diagnostics_history.append(self.diagnostics)
+        self._snapshot(time_dt)
 
         #the system at the end of the timestep is evaluated, sampling
         #invalidates it if it changes outputs

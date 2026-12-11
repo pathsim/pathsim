@@ -38,6 +38,23 @@ class SteadyState(ImplicitSolver):
 
     """
         
+    def fixed_point_coefficients(self, dt):
+        """Coefficients of the fixed-point map 'g(x) = x + f(x)', which does
+        not depend on the timestep, see 'ImplicitSolver.fixed_point_coefficients'.
+
+        Parameters
+        ----------
+        dt : float
+            integration timestep (unused)
+
+        Returns
+        -------
+        a, h : float
+            coefficients of the state and of the right hand side
+        """
+        return 1.0, 1.0
+
+
     def solve(self, f, J, dt):
         """Solve for steady state by finding x where f(x,u,t) = 0
         using the fixed point equation x = x + f(x,u,t).
@@ -58,12 +75,13 @@ class SteadyState(ImplicitSolver):
         """
 
         #fixed point equation g(x) = x + f(x,u,t)
-        g = self.x + f
+        a, h = self.fixed_point_coefficients(dt)
+        g = a * self.x + h * f
         
         if J is not None:
 
             #jacobian of g is I + df/dx
-            jac_g = np.eye(len(self.x)) + J
+            jac_g = a * np.eye(len(self.x)) + h * J
 
             #optimizer step with block local jacobian
             self.x, err = self.opt.step(self.x, g, jac_g)

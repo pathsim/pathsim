@@ -269,6 +269,24 @@ class DiagonallyImplicitRungeKutta(ImplicitSolver):
         return success, error_norm, timestep_rescale
 
 
+    def fixed_point_coefficients(self, dt):
+        """Coefficients of the fixed-point map of the current stage, the
+        state enters through the right hand side with the diagonal entry of
+        the butcher table, see 'ImplicitSolver.fixed_point_coefficients'.
+
+        Parameters
+        ----------
+        dt : float
+            integration timestep
+
+        Returns
+        -------
+        a, h : float
+            coefficients of the state and of the right hand side
+        """
+        return 0.0, dt * self.BT[self.stage][self.stage]
+
+
     def solve(self, f, J, dt):
         """Solves the implicit update equation using the optimizer of the engine.
 
@@ -305,11 +323,9 @@ class DiagonallyImplicitRungeKutta(ImplicitSolver):
         #use the jacobian
         if J is not None:
 
-            #most recent butcher coefficient
-            b = self.BT[self.stage][self.stage]
-
-            #optimizer step with block local jacobian
-            self.x, err = self.opt.step(self.x, x_0 + dt * slope, dt * b * J)
+            #optimizer step with the jacobian of the fixed-point map
+            _, h = self.fixed_point_coefficients(dt)
+            self.x, err = self.opt.step(self.x, x_0 + dt * slope, h * J)
 
         else:
             #optimizer step (pure)
