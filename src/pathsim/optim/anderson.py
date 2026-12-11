@@ -131,6 +131,9 @@ def _singular_step(A, res):
     -------
     dx : np.ndarray
         correction, subtracted from the current iterate
+    rest : np.ndarray
+        part of the residual outside the range of 'A', which the correction
+        does not reduce
     """
     _U, _s, _Vt = np.linalg.svd(A)
     _tol = np.finfo(float).eps * (_s[0] if _s.size else 0.0) * len(A)
@@ -138,9 +141,10 @@ def _singular_step(A, res):
 
     #pseudo-inverse on the range of 'A'
     _inv = np.where(_ok, 1.0 / np.where(_ok, _s, 1.0), 0.0)
-    _dx = _Vt.T @ (_inv * (_U.T @ res))
+    _r = _U.T @ res
+    _dx = _Vt.T @ (_inv * _r)
 
-    return _dx
+    return _dx, _U @ np.where(_ok, 0.0, _r)
 
 
 # CLASS ================================================================================
@@ -228,20 +232,21 @@ class Anderson:
 
 
     def error(self, x, res):
-        """Residual 'res' at the iterate 'x' relative to its tolerance,
-        converged at 1 or less.
+        """Deviation 'res' of the iterate 'x' from the fixed point relative
+        to its tolerance, converged at 1 or less.
 
         Parameters
         ----------
         x : array
             iterate
         res : array
-            fixed-point residual at 'x'
+            fixed-point residual at 'x', or the Newton correction of 'x'
+            (see 'NewtonAnderson')
 
         Returns
         -------
         err : float
-            largest residual relative to its tolerance
+            largest deviation relative to its tolerance
         """
         scale = self.tolerance_abs + self.tolerance_rel * np.abs(x)
         return float(np.max(np.abs(res) / scale))
@@ -326,19 +331,23 @@ class Anderson:
 
         #residual (this gets minimized)
         _res = _g - _x
-        
+
+        #update without history, the regular fixed-point update for 'beta=1'
+        #and the iterate itself for 'beta=0'
+        _plain = _x + beta * _res
+
         #fallback to regular fpi if 'm == 0'
         if self.m == 0:
-            return _g, self.error(_x, _res)
+            return _plain, self.error(_x, _res)
     
-        #if no buffer, regular fixed-point update
+        #if no buffer, update without history
         if self.x_prev is None:
 
             #save values for next iteration
             self.x_prev = _x
             self.r_prev = _res
 
-            return _g, self.error(_x, _res)
+            return _plain, self.error(_x, _res)
 
         #append to difference buffer
         self.dx_buffer.append(_x - self.x_prev)
@@ -351,7 +360,7 @@ class Anderson:
         #if buffer size 'm' reached, restart
         if self.restart and len(self.dx_buffer) >= self.m:
             self.reset()
-            return _g, self.error(_x, _res)
+            return _plain, self.error(_x, _res)
 
         #get difference matrices 
         dX = np.vstack(self.dx_buffer)
@@ -369,7 +378,7 @@ class Anderson:
 
             #catch division by zero
             if dR2 <= TOLERANCE:
-                return _g, self.error(_x, _res)
+                return _plain, self.error(_x, _res)
 
             #new solution and residual
             return _x - _res[0] * np.dot(dR_flat, dX_flat) / dR2, self.error(_x, _res)
@@ -408,6 +417,20 @@ class NewtonAnderson(Anderson):
     :class:`.NewtonOperator`, a matrix-free Jacobian that solves its own Newton
     system, which is meant for blocks whose Jacobian is dense but cheap to
     apply, such as the Schur complement of a large sparse system.
+
+    Note
+    ----
+    With a Jacobian, the error of an iteration is the Newton correction
+    :math:`(J_g - I)^{-1} (g(x) - x)` relative to the tolerance, see 'error'.
+    It is the deviation of the iterate from the solution of the linearized
+    equation, in the units of the state. The residual :math:`g(x) - x` is this
+    deviation times the Newton matrix, and its rounding error is of the order
+    of the machine precision times the terms that form 'g'. For a stiff
+    equation, for example a state that is the small difference of two large
+    opposing flows, this rounding error can exceed the tolerance at an iterate
+    that is converged to machine precision, while the Newton correction does
+    not. Where the Newton matrix is singular there is no correction, and the
+    residual is measured there.
 
     References
     ----------
@@ -493,7 +516,7 @@ class NewtonAnderson(Anderson):
         x : float, array
             new solution
         res : float
-            fixed-point residual relative to its tolerance, see 'error'
+            Newton correction relative to its tolerance, see 'NewtonAnderson'
         """
 
         #preprocess formats
@@ -505,7 +528,8 @@ class NewtonAnderson(Anderson):
 
         #matrix-free jacobian that solves its own newton system
         if isinstance(jac, NewtonOperator):
-            return _x - jac.newton_solve(_res), self.error(_x, _res)
+            _dx = jac.newton_solve(_res)
+            return _x - _dx, self.error(_x, _dx)
 
         #sparse jacobian, sparse newton matrix with cached sparse factorization
         if sp.issparse(jac):
@@ -529,14 +553,12 @@ class NewtonAnderson(Anderson):
             #'x = 0'. Dividing anyway yields inf/nan which propagates through the
             #connections into other blocks and only surfaces much later as an SVD
             #failure inside the anderson least squares. Leave those entries to
-            #the anderson step, which is what drives them through the system.
-            #a vanishing denominator is the scalar face of a singular Newton
-            #matrix, handled the same way: no correction where Newton is
-            #undefined, see '_singular_step'.
+            #the anderson step, which is what drives them through the system,
+            #and measure the residual there, see '_singular_step'.
             _ok = np.abs(_den) > np.finfo(float).eps
             _dx = np.where(_ok, _res / np.where(_ok, _den, 1.0), 0.0)
 
-            return _x - _dx, self.error(_x, _res)
+            return _x - _dx, self.error(_x, np.where(_ok, _dx, _res))
 
         #vectorial values (newton raphson), Newton matrix 'jac - I'
         _A = _jac - np.eye(len(_res))
@@ -548,11 +570,13 @@ class NewtonAnderson(Anderson):
             self._A, self._lu = _A.copy(), _factorize(_A)
 
         #singular Newton matrix -> pseudo-inverse where Newton is defined,
-        #plain fixed-point where it is not
+        #the residual is measured where it is not
         if self._lu is None:
-            return _x - _singular_step(_A, _res), self.error(_x, _res)
+            _dx, _rest = _singular_step(_A, _res)
+            return _x - _dx, max(self.error(_x, _dx), self.error(_x, _rest))
 
-        return _x - lu_solve(self._lu, _res), self.error(_x, _res)
+        _dx = lu_solve(self._lu, _res)
+        return _x - _dx, self.error(_x, _dx)
 
 
     def _newton_sparse(self, _x, _res, jac):
@@ -574,7 +598,7 @@ class NewtonAnderson(Anderson):
         x : np.ndarray
             new solution
         res : float
-            fixed-point residual relative to its tolerance, see 'error'
+            Newton correction relative to its tolerance, see 'NewtonAnderson'
         """
         _A = sp.csc_matrix(jac) - sp.identity(len(_res), format="csc")
 
@@ -585,9 +609,11 @@ class NewtonAnderson(Anderson):
 
         #singular Newton matrix -> dense pseudo-inverse fallback (small systems only)
         if self._lu is None:
-            return _x - _singular_step(_A.toarray(), _res), self.error(_x, _res)
+            _dx, _rest = _singular_step(_A.toarray(), _res)
+            return _x - _dx, max(self.error(_x, _dx), self.error(_x, _rest))
 
-        return _x - self._lu.solve(_res), self.error(_x, _res)
+        _dx = self._lu.solve(_res)
+        return _x - _dx, self.error(_x, _dx)
 
 
     def step(self, x, g, jac=None):
@@ -610,7 +636,8 @@ class NewtonAnderson(Anderson):
         x : float, array
             new solution
         res : float
-            fixed-point residual relative to its tolerance, see 'error'
+            Newton correction relative to its tolerance, or the fixed-point
+            residual without 'jac', see 'NewtonAnderson'
         """
 
         #newton step if jacobian available

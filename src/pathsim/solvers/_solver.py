@@ -47,11 +47,11 @@ class Solver:
     tolerance_lte_rel : float
         relative tolerance for local truncation error (for solvers with error estimate)
     tolerance_fpi : float
-        absolute tolerance for the residual of the implicit update equation
-        (for implicit solvers)
+        absolute tolerance for the Newton correction, or the residual without
+        a Jacobian, of the implicit update equation (for implicit solvers)
     tolerance_fpi_rel : float
-        relative tolerance for the residual of the implicit update equation
-        (for implicit solvers)
+        relative tolerance for the Newton correction, or the residual without
+        a Jacobian, of the implicit update equation (for implicit solvers)
     parent : None | Solver
         parent solver instance that manages the intermediate stages, stage counter, etc.
 
