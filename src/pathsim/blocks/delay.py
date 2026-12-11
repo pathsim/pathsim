@@ -153,15 +153,6 @@ class Delay(Block):
         return 0
 
 
-    def set_solver(self, Solver, parent, **solver_args):
-        """The delay has no integration engine. Its 'initial_value' is the
-        output before the delayed input arrives and not an initial state,
-        so this overrides 'Block.set_solver', which creates an engine for
-        every block that has an 'initial_value'.
-        """
-        pass
-
-
     def reset(self):
         super().reset()
 
