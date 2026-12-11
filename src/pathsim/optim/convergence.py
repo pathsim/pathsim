@@ -14,12 +14,17 @@ import numpy as np
 
 from dataclasses import dataclass, field
 
-from scipy.sparse.linalg import LinearOperator, eigs
+from scipy.sparse.linalg import LinearOperator, eigs, ArpackNoConvergence
 
 from .linearization import Interconnection, _block_diagonal, _block_keys, _state_labels
 from ..exceptions import LinearizationError
 
-from .._constants import CNV_EIGENVALUES, CNV_EIGENVALUE_TOL
+from .._constants import (
+    CNV_EIGENVALUES, 
+    CNV_EIGENVALUE_TOL, 
+    CNV_EIGENVALUE_MAXITER,
+    CNV_SUMMARY_ENTRIES
+    )
 
 
 # ANALYSIS RESULT =======================================================================
@@ -185,24 +190,51 @@ class ConvergenceAnalysis:
         lines.append(f"  smallest distance of an eigenvalue from 1: {self.distance:.3e}")
 
         lines.append("  dominant mode:")
-        for label, weight in self.dominant():
-            lines.append(f"    {label}: {weight:.2f}")
+        lines.extend(_largest(
+            self.dominant(), lambda weight: f"{weight:.2f}"
+            ))
 
         if self.gain:
             lines.append("  loop gain with the others closed:")
             gains = np.concatenate(list(self.gain.values()))
-            for label, gain in zip(self.labels, gains):
-                lines.append(f"    {label}: {gain:+.3e}")
+            lines.extend(_largest(
+                sorted(zip(self.labels, gains), key=lambda lg: -np.nan_to_num(abs(lg[1]), nan=np.inf)),
+                lambda gain: f"{gain:+.3e}"
+                ))
 
         if self.condition:
             lines.append("  Newton matrix condition numbers:")
-            for label, cond in self.condition.items():
-                lines.append(f"    {label}: {cond:.2e}")
+            lines.extend(_largest(
+                sorted(self.condition.items(), key=lambda lc: -lc[1]),
+                lambda cond: f"{cond:.2e}"
+                ))
 
         return "\n".join(lines)
 
 
 # HELPERS ===============================================================================
+
+def _largest(entries, fmt):
+    """Lines of the summary for the 'CNV_SUMMARY_ENTRIES' first of the sorted 
+    (label, value) pairs and the number of the others.
+
+    Parameters
+    ----------
+    entries : list[tuple[str, float]]
+        (label, value) pairs, largest first
+    fmt : callable
+        formats a value
+
+    Returns
+    -------
+    list[str]
+        lines of the summary
+    """
+    lines = [f"    {label}: {fmt(value)}" for label, value in entries[:CNV_SUMMARY_ENTRIES]]
+    if len(entries) > CNV_SUMMARY_ENTRIES:
+        lines.append(f"    ... and {len(entries) - CNV_SUMMARY_ENTRIES} more")
+    return lines
+
 
 def _reason(error):
     """Reason why there is no linear model, from the error that building it
@@ -246,9 +278,19 @@ def _spectrum(M):
 
     #the arnoldi iteration needs more unknowns than eigenvalues plus one
     n = M.shape[0]
-    if n > CNV_EIGENVALUES + 1:
-        return eigs(M, k=CNV_EIGENVALUES, which="LM", tol=CNV_EIGENVALUE_TOL)
-    return np.linalg.eig(M @ np.eye(n))
+    if n <= CNV_EIGENVALUES + 1:
+        return np.linalg.eig(M @ np.eye(n))
+
+    #at most 'CNV_EIGENVALUE_MAXITER' restarts, then the eigenvalues that converged
+    try:
+        return eigs(
+            M, k=CNV_EIGENVALUES, which="LM", 
+            tol=CNV_EIGENVALUE_TOL, maxiter=CNV_EIGENVALUE_MAXITER
+            )
+    except ArpackNoConvergence as e:
+        if len(e.eigenvalues) == 0:
+            raise
+        return e.eigenvalues, e.eigenvectors
 
 
 def _loop_gains(J):

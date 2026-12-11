@@ -47,6 +47,13 @@ CNV_EIGENVALUES = 6                 # eigenvalues of largest magnitude from the 
 # blocks with random coefficients converges at every accuracy in less than 700 products.
 CNV_EIGENVALUE_TOL = 1e-6
 
+# restarts of the arnoldi iteration, about 14 products each. The random chain above
+# needs less than 100, the chain of identical blocks about 4700 at 1e-6 (19 s), it
+# stops after 1000 (about 4 s) with the eigenvalues that converged until then
+CNV_EIGENVALUE_MAXITER = 1000
+
+CNV_SUMMARY_ENTRIES = 10   # largest entries per list in the summary of an analysis
+
 
 # event default constants --------------------------------------------------------
 

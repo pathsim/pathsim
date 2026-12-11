@@ -19,7 +19,7 @@ from pathsim.blocks import (
 from pathsim.solvers import EUB, ESDIRK43
 from pathsim.optim import convergence
 from pathsim.exceptions import ConvergenceError
-from pathsim._constants import CNV_EIGENVALUES, CNV_EIGENVALUE_TOL
+from pathsim._constants import CNV_EIGENVALUES, CNV_EIGENVALUE_TOL, CNV_SUMMARY_ENTRIES
 
 
 # HELPERS ==============================================================================
@@ -493,6 +493,38 @@ class TestSolveAnalysis(unittest.TestCase):
         #the Newton matrix of the PID is singular
         cond = analysis[0].condition["PID_0"]
         self.assertGreater(cond, 1.0 / np.finfo(float).eps)
+
+
+class TestAnalysisSummary(unittest.TestCase):
+
+    def test_summary_shows_largest_entries(self):
+        #a mode over many unknowns lists only the largest entries and the number of the others
+        n = CNV_SUMMARY_ENTRIES + 5
+        M = np.diag(np.linspace(0.1, 0.9, n)) + np.diag(np.full(n - 1, 0.05), 1)
+        labels = [f"x{i}" for i in range(n)]
+        analysis = convergence.ConvergenceAnalysis("solve", 0.0, [], labels=labels, jacobian=M)
+        lines = analysis.summary().splitlines()
+        self.assertIn("    ... and 5 more", lines)
+        listed = [line for line in lines if line.startswith("    x")]
+        self.assertEqual(len(listed), CNV_SUMMARY_ENTRIES)
+        #the first listed unknown is the one with the largest weight
+        self.assertEqual(listed[0].split(":")[0].strip(), analysis.dominant()[0][0])
+
+
+class TestSpectrumRestarts(unittest.TestCase):
+
+    def test_partial_eigenvalues_after_restarts(self):
+        #a tightly clustered spectrum that does not converge within the restarts
+        #gives the eigenvalues that converged, or an error that the analysis records
+        n = 2000
+        d = 0.5 + 1e-9 * np.arange(n)
+        M = convergence.LinearOperator((n, n), matvec=lambda v: d * np.ravel(v), dtype=float)
+        with mock.patch.object(convergence, "CNV_EIGENVALUE_MAXITER", 2):
+            try:
+                eigvals, _ = convergence._spectrum(M)
+            except convergence.ArpackNoConvergence:
+                return
+        self.assertTrue(np.all(np.abs(eigvals - 0.5) < 1e-6))
 
 
 # RUN TESTS LOCALLY ====================================================================
