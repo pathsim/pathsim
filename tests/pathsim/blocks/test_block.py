@@ -332,7 +332,7 @@ class TestBlock(unittest.TestCase):
         B = Integrated([1.0, 2.0])
         B.set_solver(SSPRK22, None)
         np.testing.assert_array_equal(B.engine.state, [1.0, 2.0])
-        self.assertEqual(B.size(), (1, 2))
+        self.assertEqual(B.size, (1, 2))
 
 
 

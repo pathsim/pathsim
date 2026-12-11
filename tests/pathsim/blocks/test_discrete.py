@@ -293,7 +293,7 @@ class TestDiscreteIntegrator(unittest.TestCase):
         DI = DiscreteIntegrator(T=1.0, initial_value=[1.0, 2.0])
         DI.set_solver(SSPRK22, None)
         self.assertIsNone(DI.engine)
-        self.assertEqual(DI.size(), (1, 0))
+        self.assertEqual(DI.size, (1, 0))
 
 
 # DISCRETE DERIVATIVE =================================================================
