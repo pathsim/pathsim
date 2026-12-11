@@ -20,6 +20,7 @@ from pathsim.blocks.amplifier import Amplifier
 from pathsim.blocks.splitter import Splitter
 from pathsim.utils.register import Register
 from pathsim.utils.portreference import PortReference
+from pathsim.solvers import SSPRK22
 
 
 # TESTS ================================================================================
@@ -311,6 +312,27 @@ class TestBlock(unittest.TestCase):
         #blocks without port labels keep the default size 1 registers
         self.assertEqual(len(Block().inputs), 1)
         self.assertEqual(len(Block().outputs), 1)
+
+
+    def test_set_solver_has_engine(self):
+        #only blocks that declare continuous states get an engine, an
+        #'initial_value' parameter alone does not make a block dynamic
+        class Held(Block):
+            def __init__(self, initial_value=1.0):
+                super().__init__()
+                self.initial_value = initial_value
+
+        class Integrated(Held):
+            has_engine = True
+
+        B = Held()
+        B.set_solver(SSPRK22, None)
+        self.assertIsNone(B.engine)
+
+        B = Integrated([1.0, 2.0])
+        B.set_solver(SSPRK22, None)
+        np.testing.assert_array_equal(B.engine.state, [1.0, 2.0])
+        self.assertEqual(B.size(), (1, 2))
 
 
 

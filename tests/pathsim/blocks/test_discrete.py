@@ -22,6 +22,7 @@ from pathsim.blocks.discrete import (
     TappedDelay,
     )
 from pathsim.events.schedule import Schedule
+from pathsim.solvers import SSPRK22
 
 
 # SAMPLE & HOLD ========================================================================
@@ -285,6 +286,14 @@ class TestDiscreteIntegrator(unittest.TestCase):
         DI.events[0].func_act(0.5)
         #state advanced to [1+0.5*2, -1+0.5*4] = [2, 1]
         np.testing.assert_allclose(DI.outputs.to_array(), [2.0, 1.0])
+
+
+    def test_no_engine(self):
+        #the state is discrete, the block has no continuous states for an engine
+        DI = DiscreteIntegrator(T=1.0, initial_value=[1.0, 2.0])
+        DI.set_solver(SSPRK22, None)
+        self.assertIsNone(DI.engine)
+        self.assertEqual(DI.size(), (1, 0))
 
 
 # DISCRETE DERIVATIVE =================================================================

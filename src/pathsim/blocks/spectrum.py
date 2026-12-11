@@ -102,6 +102,9 @@ class Spectrum(Block):
         labels for the inputs
     """
 
+    #continuous states, integrated by the engine from 'initial_value'
+    has_engine = True
+
     input_port_labels = None
     output_port_labels = {}
 

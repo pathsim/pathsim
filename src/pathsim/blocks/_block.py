@@ -100,6 +100,10 @@ class Block:
     linearizable : bool
         class level flag that declares whether the block has a valid linear
         state space model, see 'to_statespace'
+    has_engine : bool
+        class level flag that declares whether the block has continuous states
+        that an integration engine integrates from 'initial_value', see 
+        'set_solver'
     port_parameters : tuple[str]
         class level names of the '__init__' parameters the ports depend on,
         such blocks set their port labels in '__init__' before calling
@@ -119,6 +123,10 @@ class Block:
     #blocks with a switching, discontinuous or non deterministic characteristic
     #set this to 'False' and are rejected by 'to_statespace'
     linearizable = True
+
+    #blocks with continuous states set this to 'True', they get an integration
+    #engine that starts from their 'initial_value', see 'set_solver'
+    has_engine = False
 
     def __init__(self):
 
@@ -552,8 +560,8 @@ class Block:
         tolerance if required.
 
         If the block already has an integration engine, it is changed.
-        If the block does not have an 'initial_value' attribute, this method
-        does nothing (block is not dynamic).
+        Blocks without continuous states ('has_engine' is 'False') get no 
+        engine.
 
         Parameters
         ----------
@@ -564,8 +572,8 @@ class Block:
         solver_args : dict
             additional args for the solver
         """
-        #only initialize solver if block has initial_value (is dynamic)
-        if not hasattr(self, 'initial_value'):
+        #only blocks with continuous states have an engine
+        if not self.has_engine:
             return
 
         #use unified create method - handles both new and existing engine
@@ -579,7 +587,7 @@ class Block:
 
     def revert(self):
         """Revert the block to the state of the previous timestep, if the 
-        block has a solver instance indicated by the 'has_engine' flag.
+        block has an integration engine.
 
         This is required for adaptive solvers to revert the state to the 
         previous timestep.

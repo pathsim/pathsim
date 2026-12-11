@@ -148,6 +148,9 @@ class SemiExplicitDAE(Block):
         internal Newton-Anderson optimizer for the algebraic constraint
     """
 
+    #continuous states, integrated by the engine from 'initial_value'
+    has_engine = True
+
     def __init__(
         self,
         func_dyn=lambda x, z, u, t: -x,
@@ -464,6 +467,9 @@ class MassMatrixDAE(Block):
     opt : NewtonAnderson
         internal Newton-Anderson optimizer for the algebraic constraints
     """
+
+    #continuous states, integrated by the engine from 'initial_value'
+    has_engine = True
 
     def __init__(
         self,
@@ -827,6 +833,9 @@ class FullyImplicitDAE(Block):
         internal Newton-Anderson optimizer for the state derivative
     """
 
+    #continuous states, integrated by the engine from 'initial_value'
+    has_engine = True
+
     def __init__(
         self,
         func=lambda x, xdot, u, t: xdot + x,
@@ -1140,6 +1149,9 @@ class SparseLinearDAE(Block):
     nd : int
         number of differential states
     """
+
+    #continuous states, integrated by the engine from 'initial_value'
+    has_engine = True
 
     #number of cached factorizations of the Newton system (distinct scales 'c')
     _NEWTON_CACHE = 8

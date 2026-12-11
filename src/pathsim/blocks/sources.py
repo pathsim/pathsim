@@ -365,6 +365,9 @@ class SinusoidalPhaseNoiseSource(Block):
         scheduled event for periodic sampling (only if sampling_period is set)
     """
 
+    #continuous states, integrated by the engine from 'initial_value'
+    has_engine = True
+
     input_port_labels = {}
     output_port_labels = {"out":0}
 
@@ -562,6 +565,9 @@ class ChirpPhaseNoiseSource(Block):
     events : list[Schedule]
         scheduled event for periodic sampling (only if sampling_period is set)
     """
+
+    #continuous states, integrated by the engine from 'initial_value'
+    has_engine = True
 
     input_port_labels = {}
     output_port_labels = {"out":0}

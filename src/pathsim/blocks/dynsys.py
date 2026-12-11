@@ -51,6 +51,9 @@ class DynamicalSystem(Block):
         internal dynamic operator for `func_alg`
     """
 
+    #continuous states, integrated by the engine from 'initial_value'
+    has_engine = True
+
     def __init__(
         self,
         func_dyn=lambda x, u, t: -x,

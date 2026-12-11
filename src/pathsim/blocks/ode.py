@@ -83,6 +83,9 @@ class ODE(Block):
         internal dynamic operator for ODE right hand side 'func'
     """
 
+    #continuous states, integrated by the engine from 'initial_value'
+    has_engine = True
+
     def __init__(
         self,
         func=lambda x, u, t: -x,
