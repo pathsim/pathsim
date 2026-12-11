@@ -14,8 +14,12 @@ import numpy as np
 
 from dataclasses import dataclass, field
 
-from .linearization import assemble_from_ports, _block_keys, _state_labels
+from scipy.sparse.linalg import LinearOperator, eigs
+
+from .linearization import Interconnection, _block_diagonal, _block_keys, _state_labels
 from ..exceptions import LinearizationError
+
+from .._constants import CNV_EIGENVALUES, CNV_EIGENVALUE_TOL
 
 
 # ANALYSIS RESULT =======================================================================
@@ -39,6 +43,15 @@ class ConvergenceAnalysis:
     the linearized equations singular, the smallest distance of the eigenvalues
     from 1 measures how close they are to that. The eigenvector of the eigenvalue
     with the largest magnitude locates the slowest or diverging mode in the system.
+
+    For an algebraic cycle 'M' is a dense matrix over the channels of the
+    loop-closing connections and all its eigenvalues are computed. For the implicit
+    update equation 'M' is a 'LinearOperator' over the states that is never formed,
+    and the 'CNV_EIGENVALUES' eigenvalues of largest magnitude come from the Arnoldi
+    iteration ('scipy.sparse.linalg.eigs') with the relative accuracy
+    'CNV_EIGENVALUE_TOL', or all of them if there are at most 'CNV_EIGENVALUES + 1'
+    states. The distance from 1 then covers these eigenvalues only, an eigenvalue
+    near 1 with a smaller magnitude than all of them is not seen.
 
     The Anderson acceleration on top acts on every loop-closing connection and on
     every block separately, so it can compensate a scalar gain, but not a mode that
@@ -76,12 +89,15 @@ class ConvergenceAnalysis:
     labels : list[str]
         one label per unknown of the iteration, the channels of the loop-closing
         connections or the states of the dynamic blocks
-    jacobian : np.ndarray, None
-        iteration matrix 'M', 'None' if there is no linear model
+    jacobian : np.ndarray, LinearOperator, None
+        iteration matrix 'M', dense for 'loop' and an operator for 'solve',
+        'None' if there is no linear model
+    eigenvalues : np.ndarray, None
+        eigenvalues of 'M' that were computed, see above
     radius : float, None
         spectral radius of 'M'
     distance : float, None
-        smallest distance of an eigenvalue of 'M' from 1
+        smallest distance of a computed eigenvalue of 'M' from 1
     mode : np.ndarray, None
         magnitude of the eigenvector of the eigenvalue with the largest magnitude
         per unknown, normalized to 1 at its largest entry
@@ -100,7 +116,8 @@ class ConvergenceAnalysis:
     blocks: list
     connections: list = field(default_factory=list)
     labels: list = field(default_factory=list)
-    jacobian: np.ndarray = None
+    jacobian: object = None
+    eigenvalues: np.ndarray = None
     radius: float = None
     distance: float = None
     mode: np.ndarray = None
@@ -115,16 +132,11 @@ class ConvergenceAnalysis:
         if self.jacobian is None:
             return
 
-        #a diverged iteration leaves no operating point to linearize around
-        if not np.all(np.isfinite(self.jacobian)):
-            self.jacobian = None
-            self.error = "the linearization at the last iterate is not finite"
-            return
-
-        eigvals, eigvecs = np.linalg.eig(self.jacobian)
+        eigvals, eigvecs = _spectrum(self.jacobian)
         dominant = np.argmax(np.abs(eigvals))
         mode = np.abs(eigvecs[:, dominant])
 
+        self.eigenvalues = eigvals
         self.radius = float(np.abs(eigvals[dominant]))
         self.distance = float(np.min(np.abs(1.0 - eigvals)))
         self.mode = mode / np.max(mode)
@@ -151,8 +163,8 @@ class ConvergenceAnalysis:
 
 
     def summary(self):
-        """Formatted summary of the analysis, used for the error and warning
-        messages and by 'Diagnostics.summary'.
+        """Formatted summary of the analysis, used for the error messages and
+        by 'Diagnostics.summary'.
 
         Returns
         -------
@@ -212,9 +224,49 @@ def _reason(error):
     return f"{error.__class__.__name__}: {error}"
 
 
+def _spectrum(M):
+    """Eigenvalues of an iteration matrix and their eigenvectors, all of them for
+    a dense matrix, the 'CNV_EIGENVALUES' of largest magnitude from the Arnoldi
+    iteration for an operator, see 'ConvergenceAnalysis'.
+
+    Parameters
+    ----------
+    M : np.ndarray, LinearOperator
+        iteration matrix
+
+    Returns
+    -------
+    eigvals : np.ndarray
+        eigenvalues
+    eigvecs : np.ndarray
+        eigenvectors as columns
+    """
+    if isinstance(M, np.ndarray):
+        return np.linalg.eig(M)
+
+    #the arnoldi iteration needs more unknowns than eigenvalues plus one
+    n = M.shape[0]
+    if n > CNV_EIGENVALUES + 1:
+        return eigs(M, k=CNV_EIGENVALUES, which="LM", tol=CNV_EIGENVALUE_TOL)
+    return np.linalg.eig(M @ np.eye(n))
+
+
 def _loop_gains(J):
     """Loop gain at every unknown of a loop sweep with the Jacobian 'J', with
     this unknown opened and all others closed, see 'ConvergenceAnalysis'.
+
+    With 'det(I - J) = det(I - J_oo) (1 - g_i)' and the cofactor 'det(I - J_oo)'
+    the gain is '1 - g_i = 1 / [(I - J)^-1]_ii'. One singular value decomposition
+    'I - J = U S V^T' gives all of them, scaled with the smallest singular value
+    so that a singular 'I - J' gives a gain of 1 where the cofactor does not vanish
+
+    .. math::
+
+        1 - g_i = \\frac{s_{min}}{\\sum_k V_{ik} U_{ik} \\, s_{min} / s_k}
+
+
+    If two or more singular values vanish, all cofactors vanish and no gain is
+    defined.
 
     Parameters
     ----------
@@ -228,15 +280,23 @@ def _loop_gains(J):
         unique solution
     """
     n = len(J)
-    gains = np.full(n, np.nan)
-    for i in range(n):
-        o = np.arange(n) != i
-        try:
-            closed = np.linalg.solve(np.eye(n - 1) - J[np.ix_(o, o)], J[o, i])
-        except np.linalg.LinAlgError:
-            continue
-        gains[i] = J[i, i] + J[i, o] @ closed
-    return gains
+    if n == 1:
+        return J[0].copy()
+
+    U, s, Vt = np.linalg.svd(np.eye(n) - J)
+
+    #rank deficiency of two or more -> all cofactors vanish
+    if s[-2] <= np.finfo(float).eps * s[0] * n:
+        return np.full(n, np.nan)
+
+    #'s_min / s_k', the smallest singular value is the only one that may vanish
+    ratio = np.ones(n)
+    ratio[:-1] = s[-1] / s[:-1]
+
+    #a vanishing denominator is a vanishing cofactor
+    d = np.sum(Vt.T * U * ratio, axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(d != 0.0, 1.0 - s[-1] / d, np.nan)
 
 
 def _dense(J, n):
@@ -263,9 +323,13 @@ def _dense(J, n):
     return J.reshape(n, n)
 
 
-def _iteration_matrix(blocks, connections, leaves, layout, keys, t, dt):
+def _iteration_operator(blocks, connections, leaves, layout, keys, unknowns, t, dt):
     """Iteration matrix of one sweep of the implicit solve over the states of
-    all dynamic leaf blocks, see 'solve_analysis'.
+    the active dynamic leaf blocks as an operator, see 'solve_analysis'.
+
+    The system Jacobian 'A' is applied through the sparse 'Interconnection' and
+    'K' is block diagonal, so one product costs one solve with the factorization
+    of the interconnection and is linear in the size of a sparse system.
 
     Parameters
     ----------
@@ -279,6 +343,8 @@ def _iteration_matrix(blocks, connections, leaves, layout, keys, t, dt):
         dynamic leaf blocks and their number of states
     keys : dict[Block: str]
         canonical identifiers of the dynamic leaf blocks
+    unknowns : np.ndarray[bool]
+        which states are unknowns of the iteration
     t : float
         evaluation time
     dt : float
@@ -286,8 +352,8 @@ def _iteration_matrix(blocks, connections, leaves, layout, keys, t, dt):
 
     Returns
     -------
-    M : np.ndarray
-        iteration matrix over the states of all dynamic leaf blocks
+    M : LinearOperator
+        iteration matrix over the unknowns
     condition : dict[str: float]
         condition number of the Newton matrix of every active block with a
         dynamic operator
@@ -297,41 +363,53 @@ def _iteration_matrix(blocks, connections, leaves, layout, keys, t, dt):
     LinearizationError
         if the linear models of the blocks do not match their engine states
     """
-    A, *_ = assemble_from_ports(blocks, connections, [], [], t)
+    model = Interconnection(blocks, connections, [], [], t)
 
     n = sum(nx for _, nx in layout)
-    if A.shape != (n, n):
+    if model.A.shape != (n, n):
         raise LinearizationError(
             "the linear models of the blocks do not match their engine states"
             )
 
-    #update matrix 'K' and residual jacobian 'R = (a - 1) I + h A', blockwise
-    K, R = np.zeros((n, n)), np.zeros((n, n))
+    #residual jacobian 'R = (a - 1) I + h A' per state and the blocks of 'K'
+    a1, h, K = np.zeros(n), np.zeros(n), []
     condition, i = {}, 0
     for (blk, active), (_, nx) in zip(leaves, layout):
 
-        _b = slice(i, i + nx)
+        _i = i
         i += nx
 
         if not active:
             continue
 
-        a, h = blk.engine.fixed_point_coefficients(dt)
-        R[_b] = h * A[_b]
-        R[_b, _b] += (a - 1.0) * np.eye(nx)
+        _a, _h = blk.engine.fixed_point_coefficients(dt)
+        a1[_i:i], h[_i:i] = _a - 1.0, _h
 
         #plain fixed-point step without jacobian
         if blk.op_dyn is None:
-            K[_b, _b] = np.eye(nx)
+            K.append((_i, _i, np.eye(nx)))
             continue
 
-        #newton step with the jacobian that 'Block.solve' hands to the engine
+        #newton step with the jacobian that 'Block.solve' hands to the engine,
+        #pseudo-inverse where the Newton matrix is singular, as in the engine
         x, u = blk.engine.state, blk.inputs.to_array()
-        N = a * np.eye(nx) + h * _dense(blk.op_dyn.jac_x(x, u, t), nx) - np.eye(nx)
-        K[_b, _b] = -np.linalg.pinv(N, rcond=np.finfo(float).eps * nx)
-        condition[keys[blk]] = float(np.linalg.cond(N))
+        N = _a * np.eye(nx) + _h * _dense(blk.op_dyn.jac_x(x, u, t), nx) - np.eye(nx)
+        _U, _s, _Vt = np.linalg.svd(N)
+        _ok = _s > np.finfo(float).eps * _s[0] * nx
+        K.append((_i, _i, -(_Vt[_ok].T / _s[_ok]) @ _U[:, _ok].T))
 
-    return np.eye(n) + K @ R, condition
+        with np.errstate(divide="ignore", invalid="ignore"):
+            condition[keys[blk]] = float(np.float64(_s[0]) / _s[-1])
+
+    K = _block_diagonal(K, (n, n))
+    idx = np.flatnonzero(unknowns)
+
+    def matvec(v):
+        x = np.zeros(n)
+        x[idx] = np.ravel(v)
+        return np.ravel(v) + (K @ (a1 * x + h * model.derivative(x)))[idx]
+
+    return LinearOperator((len(idx), len(idx)), matvec=matvec, dtype=float), condition
 
 
 def _dynamic_leaves(blocks, active=True):
@@ -363,8 +441,8 @@ def _dynamic_leaves(blocks, active=True):
 
 # ANALYSES ==============================================================================
 
-def loop_analysis(graph, t):
-    """Linearized analysis of the algebraic loop solve for every algebraic cycle
+def loop_analysis(graph, t, connections=None):
+    """Linearized analysis of the algebraic loop solve for the algebraic cycles
     of a graph and of the graphs of its subsystems, in the current operating point
     of their blocks.
 
@@ -379,8 +457,9 @@ def loop_analysis(graph, t):
 
     where 'J' is the feedthrough of the cycle with the loop-closing connections cut,
     one input per cut channel at its targets and one output per cut channel at its
-    source, assembled from the local models of the blocks with 'assemble_from_ports'.
-    For a single scalar loop it is the product of the gains around the loop.
+    source, from the sparse 'Interconnection' of the blocks of the cycle with one
+    solve per cut channel. For a single scalar loop it is the product of the gains
+    around the loop.
 
     A block without a usable linear model, because it has none or because its
     Jacobians are malformed, gives the reason in 'ConvergenceAnalysis.error'.
@@ -395,18 +474,23 @@ def loop_analysis(graph, t):
         assembled graph of the system
     t : float
         evaluation time for the linearization
+    connections : list[Connection], None
+        loop-closing connections whose cycles are analysed, all cycles if 'None'
 
     Returns
     -------
     analyses : list[ConvergenceAnalysis]
-        one entry per algebraic cycle, the cycles of the graph first and then
+        one entry per analysed cycle, the cycles of the graph first and then
         the ones of its subsystems
     """
     analyses = []
     for blocks, closing in graph.cycles():
 
+        if connections is not None and not set(closing) & set(connections):
+            continue
+
         _blocks = set(blocks)
-        connections = [
+        _connections = [
             con for blk in blocks for con in graph.outgoing_connections(blk)
             ]
 
@@ -425,24 +509,20 @@ def loop_analysis(graph, t):
         #the analysis runs where an iteration failed, a block without a usable
         #linear model must not replace that failure, so the reason is recorded
         try:
-            _, _, _, J, _ = assemble_from_ports(
-                blocks, connections, in_cols, out_rows, t
-                )
+            J = Interconnection(blocks, _connections, in_cols, out_rows, t).feedthrough()
+            analyses.append(ConvergenceAnalysis(
+                "loop", t, blocks, closing, labels, jacobian=J
+                ))
         except Exception as e:
             analyses.append(ConvergenceAnalysis(
                 "loop", t, blocks, closing, labels, error=_reason(e)
                 ))
-            continue
-
-        analyses.append(ConvergenceAnalysis(
-            "loop", t, blocks, closing, labels, jacobian=J
-            ))
 
     #a 'Subsystem' solves the cycles inside of it with its own loop solver
     for blk in graph.blocks:
         inner = getattr(blk, "graph", None)
         if inner is not None:
-            analyses.extend(loop_analysis(inner, t))
+            analyses.extend(loop_analysis(inner, t, connections))
 
     return analyses
 
@@ -475,6 +555,11 @@ def solve_analysis(blocks, connections, t, dt):
 
     For Newton steps in all blocks and 'a = 0' this is
     'M = (I - h D)^-1 h (A - D)', which vanishes if the blocks are not coupled.
+
+    'M' is not formed. It is applied as an operator through the sparse
+    'Interconnection' of the system and the block diagonal 'K', and its
+    eigenvalues of largest magnitude come from the Arnoldi iteration, see
+    'ConvergenceAnalysis'.
 
     A block without a usable linear model, because it has none or because its
     Jacobians are malformed, gives the reason in 'ConvergenceAnalysis.error'.
@@ -516,13 +601,13 @@ def solve_analysis(blocks, connections, t, dt):
     #the analysis runs where an iteration failed, a block without a usable
     #linear model must not replace that failure, so the reason is recorded
     try:
-        M, condition = _iteration_matrix(blocks, connections, leaves, layout, keys, t, dt)
+        if not unknowns.any():
+            raise LinearizationError("there are no states to solve for")
+        M, condition = _iteration_operator(
+            blocks, connections, leaves, layout, keys, unknowns, t, dt
+            )
+        return ConvergenceAnalysis(
+            "solve", t, _blocks, labels=_labels, jacobian=M, condition=condition
+            )
     except Exception as e:
         return ConvergenceAnalysis("solve", t, _blocks, labels=_labels, error=_reason(e))
-
-    return ConvergenceAnalysis(
-        "solve", t, _blocks,
-        labels=_labels,
-        jacobian=M[np.ix_(unknowns, unknowns)],
-        condition=condition
-        )

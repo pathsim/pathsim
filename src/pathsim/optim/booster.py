@@ -130,12 +130,14 @@ def solve_loops(graph, boosters, tracker, t, tolerance, iterations_max):
     ------
     ConvergenceError
         if the loops do not converge within 'iterations_max', with the
-        residual of every loop-closing connection in the message
+        residual and the observed contraction rate of every loop-closing
+        connection in the message and the connections that did not converge
     """
 
-    #reset accelerators of loop closing connections
+    #reset accelerators of loop closing connections and the residual history
     for con_booster in boosters:
         con_booster.reset()
+    tracker.reset()
 
     #perform solver iterations on algebraic loops
     for iteration in range(1, iterations_max):
@@ -166,5 +168,6 @@ def solve_loops(graph, boosters, tracker, t, tolerance, iterations_max):
     details = tracker.details(lambda b: str(b.connection))
     raise ConvergenceError(
         "algebraic loop not converged (iters: {}, err: {:.2e})\n{}".format(
-            iterations_max, tracker.max_error, "\n".join(details))
+            iterations_max, tracker.max_error, "\n".join(details)),
+        connections=[b.connection for b in tracker.unconverged(tolerance)]
         )

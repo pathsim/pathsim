@@ -10,12 +10,16 @@
 import unittest
 import numpy as np
 
+from unittest import mock
+
 from pathsim import Simulation, Connection, Subsystem, Interface
 from pathsim.blocks import (
     Constant, Adder, Amplifier, Switch, StateSpace, PID, DynamicalSystem, Scope
     )
-from pathsim.solvers import EUB
+from pathsim.solvers import EUB, ESDIRK43
+from pathsim.optim import convergence
 from pathsim.exceptions import ConvergenceError
+from pathsim._constants import CNV_EIGENVALUES, CNV_EIGENVALUE_TOL
 
 
 # HELPERS ==============================================================================
@@ -57,9 +61,9 @@ def _subsystem_feedback(block):
     return Sim, add
 
 
-def _coupled(dt, ss1=None, **kwargs):
+def _coupled(dt, ss1=None, Solver=EUB, **kwargs):
     """Two first order blocks 'x1' = -x1 + 10 x2' and 'x2' = -x2 - 10 x1',
-    coupled through connections, with backward Euler"""
+    coupled through connections, with backward Euler by default"""
     if ss1 is None:
         ss1 = StateSpace(A=-1.0, B=10.0, C=1.0, D=0.0, initial_value=1.0)
     ss2 = StateSpace(A=-1.0, B=-10.0, C=1.0, D=0.0, initial_value=0.0)
@@ -67,11 +71,53 @@ def _coupled(dt, ss1=None, **kwargs):
         blocks=[ss1, ss2],
         connections=[Connection(ss1, ss2), Connection(ss2, ss1)],
         dt=dt,
-        Solver=EUB,
+        Solver=Solver,
         log=False,
         **kwargs
         )
     return Sim, ss1, ss2
+
+
+def _chain(n, c, dt):
+    """'n' first order blocks 'x_i' = -x_i + c (x_{i-1} + x_{i+1})' in a chain,
+    with backward Euler. The iteration matrix is 'h c / (1 + h)' times the
+    adjacency of the path, with eigenvalues '2 h c / (1 + h) cos(pi j / (n + 1))'
+    and eigenvectors 'sin(pi j i / (n + 1))'"""
+    blocks = []
+    for i in range(n):
+        n_in = (i > 0) + (i < n - 1)
+        blocks.append(StateSpace(
+            A=-1.0, B=np.full((1, n_in), c), C=1.0, D=np.zeros((1, n_in)),
+            initial_value=1.0
+            ))
+    connections = []
+    for i in range(n):
+        port = 0
+        if i > 0:
+            connections.append(Connection(blocks[i - 1], blocks[i][port]))
+            port += 1
+        if i < n - 1:
+            connections.append(Connection(blocks[i + 1], blocks[i][port]))
+    Sim = Simulation(blocks, connections, dt=dt, Solver=EUB, log=False)
+    return Sim, blocks
+
+
+def _ladder(k_left, k_right, n=4):
+    """'n' adders in a row, each driven by a constant and by its neighbours
+    through amplifiers, many loop-closing connections in one cycle"""
+    src = Constant(1.0)
+    nodes = [Adder() for _ in range(n)]
+    blocks, connections = [src, *nodes], [Connection(src, *[nd[0] for nd in nodes])]
+    for i in range(n):
+        port = 1
+        for j, k in [(i - 1, k_left), (i + 1, k_right)]:
+            if 0 <= j < n:
+                amp = Amplifier(k)
+                blocks.append(amp)
+                connections.append(Connection(nodes[j], amp))
+                connections.append(Connection(amp, nodes[i][port]))
+                port += 1
+    return Simulation(blocks, connections, log=False)
 
 
 # TESTS ================================================================================
@@ -150,6 +196,31 @@ class TestLoopAnalysis(unittest.TestCase):
             self.assertTrue(np.allclose(gain, 1.0))
 
 
+    def test_gain_is_the_return_ratio(self):
+        """the gain at every channel is 'J_ii + J_io (I - J_oo)^-1 J_oi' of the
+        iteration matrix, for a cycle with many loop-closing connections"""
+
+        for k_left, k_right in [(0.3, 0.2), (0.5, 0.5), (1.0, -0.7)]:
+            Sim = _ladder(k_left, k_right)
+            (analysis,) = Sim.loop_analysis()
+
+            J = analysis.jacobian
+            n = len(J)
+            self.assertGreater(n, 1)
+
+            expected = np.empty(n)
+            for i in range(n):
+                o = np.arange(n) != i
+                closed = np.linalg.solve(np.eye(n - 1) - J[np.ix_(o, o)], J[o, i])
+                expected[i] = J[i, i] + J[i, o] @ closed
+
+            gains = np.concatenate(list(analysis.gain.values()))
+            self.assertTrue(np.allclose(gains, expected, rtol=1e-10, atol=1e-12))
+
+            #all eigenvalues of the dense iteration matrix
+            self.assertEqual(len(analysis.eigenvalues), n)
+
+
     def test_unity_gain_raises_with_analysis(self):
         """'y = 1 + y' has no solution, the loop equation is singular"""
 
@@ -171,6 +242,32 @@ class TestLoopAnalysis(unittest.TestCase):
 
         #the same analysis is in the diagnostics snapshot
         self.assertEqual(Sim.diagnostics.analysis, analysis)
+
+
+    def test_failure_analyses_the_failing_cycle(self):
+        """of two independent cycles only the one that does not converge is
+        analysed, the message has the contraction rate of its connection"""
+
+        src = Constant(1.0)
+        add1, amp1, add2, amp2 = Adder(), Amplifier(0.5), Adder(), Amplifier(1.0)
+        Sim = Simulation(
+            blocks=[src, add1, amp1, add2, amp2],
+            connections=[
+                Connection(src, add1[0], add2[0]),
+                Connection(add1, amp1), Connection(amp1, add1[1]),
+                Connection(add2, amp2), Connection(amp2, add2[1])
+                ],
+            log=False
+            )
+
+        self.assertEqual(len(Sim.loop_analysis()), 2)
+
+        with self.assertRaises(ConvergenceError) as ctx:
+            Sim.run(0.1)
+
+        (analysis,) = ctx.exception.analysis
+        self.assertEqual(set(analysis.blocks), {add2, amp2})
+        self.assertIn("rate", str(ctx.exception))
 
 
     def test_gain_three_converges_without_analysis(self):
@@ -255,7 +352,7 @@ class TestSolveAnalysis(unittest.TestCase):
             self.assertEqual(analysis.kind, "solve")
             self.assertEqual(analysis.blocks, [ss1, ss2])
             self.assertTrue(np.allclose(
-                analysis.jacobian, [[0.0, radius], [-radius, 0.0]]
+                analysis.jacobian @ np.eye(2), [[0.0, radius], [-radius, 0.0]]
                 ))
             self.assertAlmostEqual(analysis.radius, radius)
             self.assertAlmostEqual(analysis.distance, np.sqrt(1.0 + radius**2))
@@ -270,15 +367,65 @@ class TestSolveAnalysis(unittest.TestCase):
 
     def test_coupling_prevents_convergence(self):
         """with 'dt = 1' the coupling between the blocks has spectral radius 5,
-        the fixed step solve does not converge and the snapshot has the analysis"""
+        the fixed step solve does not converge and the analysis on demand says why"""
 
         Sim, ss1, ss2 = _coupled(1.0, diagnostics=True)
         Sim.timestep()
 
-        analysis = Sim.diagnostics.analysis
-        self.assertGreater(len(analysis), 0)
-        self.assertEqual(analysis[0].blocks, [ss1, ss2])
-        self.assertAlmostEqual(analysis[0].radius, 5.0)
+        #the snapshot has the observed contraction rates of the blocks
+        self.assertEqual(set(Sim.diagnostics.solve_rates), {ss1, ss2})
+
+        analysis = Sim.solve_analysis(dt=1.0)
+        self.assertEqual(analysis.blocks, [ss1, ss2])
+        self.assertAlmostEqual(analysis.radius, 5.0)
+
+
+    def test_arnoldi_matches_the_spectrum_of_a_chain(self):
+        """above 'CNV_EIGENVALUES + 1' states the eigenvalues come from the
+        Arnoldi iteration, the radius, the distance from 1 and the dominant mode
+        match the closed form of a chain of coupled blocks within the accuracy
+        'CNV_EIGENVALUE_TOL' of the eigenvalues"""
+
+        n, c, dt = 50, 0.5, 1.0
+        self.assertGreater(n, CNV_EIGENVALUES + 1)
+
+        Sim, blocks = _chain(n, c, dt)
+        analysis = Sim.solve_analysis(dt=dt)
+
+        #the largest eigenvalue is the one closest to 1
+        eigvals = 2.0 * dt * c / (1.0 + dt) * np.cos(np.pi * np.arange(1, n + 1) / (n + 1))
+        radius = eigvals[0]
+        mode = np.sin(np.pi * np.arange(1, n + 1) / (n + 1))
+
+        self.assertEqual(len(analysis.eigenvalues), CNV_EIGENVALUES)
+        self.assertLess(abs(analysis.radius - radius), CNV_EIGENVALUE_TOL * radius)
+        self.assertLess(abs(analysis.distance - (1.0 - radius)), CNV_EIGENVALUE_TOL * radius)
+
+        #the eigenvector is accurate to the eigenvalue accuracy over the relative gap
+        gap = (eigvals[0] - eigvals[1]) / eigvals[0]
+        self.assertTrue(np.allclose(
+            analysis.mode, mode / np.max(mode), rtol=0.0, atol=CNV_EIGENVALUE_TOL / gap
+            ))
+
+
+    def test_no_analysis_while_stepping(self):
+        """fixed steps whose solve does not converge and adaptive steps that are
+        rejected for it compute no linearized analysis, only an error does"""
+
+        for Solver, adaptive in [(EUB, False), (ESDIRK43, True)]:
+
+            Sim, *_ = _coupled(0.1, Solver=Solver, diagnostics="history")
+            failed = (False, 1, Sim.iterations_max)
+
+            with mock.patch.object(convergence, "solve_analysis") as solve, \
+                 mock.patch.object(convergence, "loop_analysis") as loop, \
+                 mock.patch.object(Sim, "_solve", return_value=failed):
+                Sim.timestep(adaptive=adaptive)
+
+            solve.assert_not_called()
+            loop.assert_not_called()
+            for snapshot in Sim.diagnostics_history:
+                self.assertEqual(snapshot.analysis, [])
 
 
     def test_malformed_jacobian_does_not_stop_the_run(self):
@@ -291,16 +438,15 @@ class TestSolveAnalysis(unittest.TestCase):
             initial_value=np.ones(2),
             jac_dyn=lambda x, u, t: -np.ones(2)
             )
-        Sim, *_ = _coupled(1.0, ss1=dyn, diagnostics=True)
+        Sim, *_ = _coupled(1.0, ss1=dyn)
         Sim.timestep()
 
         self.assertAlmostEqual(Sim.time, 1.0)
 
-        analysis = Sim.diagnostics.analysis
-        self.assertGreater(len(analysis), 0)
-        self.assertIsNone(analysis[0].jacobian)
-        self.assertIsNone(analysis[0].radius)
-        self.assertIn("ValueError", analysis[0].error)
+        analysis = Sim.solve_analysis(dt=1.0)
+        self.assertIsNone(analysis.jacobian)
+        self.assertIsNone(analysis.radius)
+        self.assertIn("ValueError", analysis.error)
 
 
     def test_converging_solve_has_no_analysis(self):

@@ -83,11 +83,13 @@ class ConvergenceError(RuntimeError):
     """Exception that is raised when a fixed-point iteration of the simulation
     does not converge, the algebraic loop solve or the steady state solve.
 
-    It carries the linearized analysis of the iteration, which says which part
-    of the system does not converge and why, see 'optim.convergence'. The
-    simulation attaches it with 'Simulation.loop_analysis' or
-    'Simulation.solve_analysis'. It is a 'RuntimeError', so existing handlers
-    keep working.
+    The message has the residual and the observed contraction rate of every
+    loop-closing connection or block. The exception carries the linearized
+    analysis of the iteration, which says which part of the system does not
+    converge and why, see 'optim.convergence'. The simulation attaches it with
+    'Simulation.loop_analysis' for the cycles of the connections that did not
+    converge or with 'Simulation.solve_analysis'. It is a 'RuntimeError', so
+    existing handlers keep working.
 
     Parameters
     ----------
@@ -95,12 +97,16 @@ class ConvergenceError(RuntimeError):
         message describing the failure
     analysis : list[ConvergenceAnalysis]
         analysis of the parts of the system that the iteration solves
+    connections : list[Connection]
+        loop-closing connections that did not converge, for a loop solve
 
     Attributes
     ----------
     analysis : list[ConvergenceAnalysis]
         analysis of the parts of the system that the iteration solves, the
         string of the exception is the message followed by their summaries
+    connections : list[Connection]
+        loop-closing connections that did not converge, for a loop solve
 
     Example
     -------
@@ -118,9 +124,10 @@ class ConvergenceError(RuntimeError):
                 print(a.radius, a.distance, a.gain)
     """
 
-    def __init__(self, message, analysis=None):
+    def __init__(self, message, analysis=None, connections=None):
         super().__init__(message)
         self.analysis = [] if analysis is None else list(analysis)
+        self.connections = [] if connections is None else list(connections)
 
 
     def __str__(self):

@@ -146,9 +146,9 @@ class Simulation:
         convergence diagnostics of the loop solver, the implicit solver and
         the step error control; ´True´ keeps a snapshot of the last successful
         timestep in ´diagnostics´, ´"history"´ in addition keeps the snapshots
-        of all timesteps, see ´diagnostics_history´. A snapshot also carries the
-        linearized analysis of every implicit solve that did not converge since
-        the previous one, including the ones that made an adaptive step fail,
+        of all timesteps, see ´diagnostics_history´. A snapshot has the observed
+        contraction rates of the fixed-point iterations, and the snapshot of an
+        iteration that fails with an error carries its linearized analysis,
         see ´optim.convergence´
     solver_kwargs : dict
         additional parameters for numerical solvers such as absolute 
@@ -262,9 +262,6 @@ class Simulation:
 
         #diagnostics history (list of snapshots per timestep)
         self._diagnostics_history = [] if diagnostics == "history" else None
-
-        #analyses of non converged iterations for the next diagnostics snapshot
-        self._analysis = []
 
         #initialize logging 
         logger_mgr = LoggerManager(
@@ -886,7 +883,6 @@ class Simulation:
             self.diagnostics = Diagnostics()
         if self._diagnostics_history is not None:
             self._diagnostics_history.clear()
-        self._analysis.clear()
 
         #evaluate system function
         self._update(self.time)
@@ -1006,9 +1002,9 @@ class Simulation:
 
     # convergence analysis --------------------------------------------------------
 
-    def loop_analysis(self, t=None):
-        """Linearized analysis of the algebraic loop solve for every algebraic
-        cycle of the system and of its subsystems, see 'optim.convergence'.
+    def loop_analysis(self, t=None, connections=None):
+        """Linearized analysis of the algebraic loop solve for the algebraic
+        cycles of the system and of its subsystems, see 'optim.convergence'.
 
         Every analysis has the iteration matrix of one sweep of the loop solver
         over the values of the loop-closing connections of its cycle, its
@@ -1016,7 +1012,8 @@ class Simulation:
         'ConvergenceAnalysis.gain' holds the loop gain at every loop-closing
         connection, with this connection opened and all others closed.
 
-        This is what a loop solve that does not converge reports.
+        This is what a loop solve that does not converge reports, for the
+        cycles of the loop-closing connections that did not converge.
 
         Note
         ----
@@ -1039,15 +1036,18 @@ class Simulation:
         ----------
         t : float, None
             evaluation time for the linearization, defaults to 'self.time'
+        connections : list[Connection], None
+            loop-closing connections whose cycles are analysed, all cycles
+            if 'None'
 
         Returns
         -------
         list[ConvergenceAnalysis]
-            one entry per algebraic cycle, the cycles of the system first and
+            one entry per analysed cycle, the cycles of the system first and
             then the ones inside of subsystems
         """
         _t = self.time if t is None else t
-        return convergence.loop_analysis(self.graph, _t)
+        return convergence.loop_analysis(self.graph, _t, connections)
 
 
     def solve_analysis(self, t=None, dt=None):
@@ -1055,9 +1055,11 @@ class Simulation:
         blocks with the current solver, see 'optim.convergence'.
 
         The analysis has the iteration matrix of one sweep of the implicit solve
-        over the states of the dynamic blocks, its spectral radius, the smallest
-        distance of its eigenvalues from 1 and the condition number of the Newton
-        matrix of every block.
+        over the states of the dynamic blocks as an operator, its spectral radius
+        and its eigenvalues of largest magnitude from the Arnoldi iteration, the
+        smallest distance of these eigenvalues from 1 and the condition number of
+        the Newton matrix of every block. Every product with the iteration matrix
+        costs one solve with the sparse factorization of the interconnection.
 
         This is what an implicit solve that does not converge reports.
 
@@ -1189,8 +1191,9 @@ class Simulation:
         upstream algebraic loops. 
 
         If an algebraic loop of the system or of a subsystem does not converge, the
-        'ConvergenceError' gets the linearized analysis of all algebraic loops from
-        'loop_analysis' and goes into the diagnostics snapshot.
+        'ConvergenceError' gets the linearized analysis of the cycles of the
+        loop-closing connections that did not converge from 'loop_analysis' and
+        goes into the diagnostics snapshot.
 
         Parameters
         ----------
@@ -1214,8 +1217,8 @@ class Simulation:
                     )
 
         except ConvergenceError as e:
-            #linearized analysis of the algebraic loops at the last iterate
-            e.analysis = self.loop_analysis(t)
+            #linearized analysis of the cycles that did not converge at the last iterate
+            e.analysis = self.loop_analysis(t, e.connections)
             self.logger.error(str(e))
             self._snapshot(t, e.analysis)
             raise
@@ -1272,6 +1275,9 @@ class Simulation:
 
         #total evaluations of system equation
         total_evals = 0
+
+        #residual history of this solve
+        self._solve_tracker.reset()
 
         #perform fixed-point iterations to solve implicit update equation
         for it in range(self.iterations_max):
@@ -1655,15 +1661,12 @@ class Simulation:
         """Update the diagnostics snapshot from the convergence trackers, if
         diagnostics are enabled, and append it to the history.
 
-        The snapshot takes the analyses of the fixed-point iterations that did
-        not converge since the previous snapshot and the ones given here.
-
         Parameters
         ----------
         t : float
             time of the snapshot
         analysis : list[ConvergenceAnalysis]
-            analyses of iterations that did not converge at 't'
+            analysis of a fixed-point iteration that failed with an error at 't'
         """
         if self.diagnostics is None:
             return
@@ -1671,13 +1674,14 @@ class Simulation:
         self.diagnostics = Diagnostics(
             time=t,
             loop_residuals=dict(self._loop_tracker.errors),
+            loop_rates=self._loop_tracker.rates(),
             loop_iterations=self._loop_tracker.iterations,
             solve_residuals=dict(self._solve_tracker.errors),
+            solve_rates=self._solve_tracker.rates(),
             solve_iterations=self._solve_tracker.iterations,
             step_errors=dict(self._step_tracker.errors),
-            analysis=[*self._analysis, *analysis]
+            analysis=list(analysis)
             )
-        self._analysis.clear()
 
         if self._diagnostics_history is not None:
             self._diagnostics_history.append(self.diagnostics)
@@ -1986,22 +1990,16 @@ class Simulation:
                             #the expected signal to halve the step and
                             #retry. revert silently — same handling as the
                             #LTE failure below. residuals stay available
-                            #via self._solve_tracker for diagnostics, the
-                            #analysis of the solve goes to the next snapshot
-                            if self.diagnostics is not None:
-                                self._analysis.append(self.solve_analysis(time_stage, dt))
+                            #via self._solve_tracker for diagnostics.
                             self._revert(self.time)
                             return False, 0.0, 0.5, total_evals + 1, total_solver_its
                         else:
                             #fixed-step: user has no recovery path, log it
-                            #with the linearized analysis of the solve
+                            #with the observed contraction rates of the solve
                             details = self._solve_tracker.details(lambda b: b.__class__.__name__)
-                            analysis = self.solve_analysis(time_stage, dt)
-                            if self.diagnostics is not None:
-                                self._analysis.append(analysis)
                             self.logger.warning(
-                                "implicit solver not converged at t={:.6f} (iters: {})\n{}\n\n{}".format(
-                                    time_stage, solver_its, "\n".join(details), analysis.summary()))
+                                "implicit solver not converged at t={:.6f} (iters: {})\n{}".format(
+                                    time_stage, solver_its, "\n".join(details)))
                 elif self.engine.stage > 0 or self._evaluated != time_stage:
                     #explicit: evaluate system equation, unless the first
                     #stage is where the last evaluation still holds

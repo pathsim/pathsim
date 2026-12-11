@@ -6,6 +6,7 @@ import numpy as np
 from pathsim import Simulation, Connection
 from pathsim.blocks import Source, Integrator, Amplifier, Adder, Scope
 from pathsim.utils.diagnostics import Diagnostics, ConvergenceTracker, StepTracker
+from pathsim._constants import CNV_RATE_WINDOW
 
 
 class TestDiagnosticsOff(unittest.TestCase):
@@ -342,6 +343,32 @@ class TestConvergenceTrackerUnit(unittest.TestCase):
         lines = t.details(lambda obj: f"name:{obj}")
         self.assertEqual(len(lines), 2)
         self.assertIn("name:block_a", lines[0])
+
+    def test_rates_are_the_contraction_and_scale_free(self):
+        """errors 'c q^k' give the rate 'q' for any scale 'c', the slowest
+        object is named in the details"""
+        for scale in [1e-12, 1.0, 1e12]:
+            t = ConvergenceTracker()
+            t.reset()
+            for k in range(3 * CNV_RATE_WINDOW):
+                t.begin_iteration()
+                t.record("fast", scale * 0.5**k)
+                t.record("slow", scale * 1.1**k)
+            rates = t.rates()
+            self.assertAlmostEqual(rates["fast"], 0.5, places=12)
+            self.assertAlmostEqual(rates["slow"], 1.1, places=12)
+            self.assertIn("slowest contraction: slow", t.details(str)[-1])
+
+        #the history is bounded and cleared with every solve
+        self.assertEqual(len(t.history), CNV_RATE_WINDOW)
+        t.reset()
+        self.assertEqual(len(t.history), 0)
+
+    def test_unconverged(self):
+        t = ConvergenceTracker()
+        t.record("a", 1e-3)
+        t.record("b", 1e-9)
+        self.assertEqual(t.unconverged(1e-6), ["a"])
 
 
 class TestStepTrackerUnit(unittest.TestCase):
