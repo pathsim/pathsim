@@ -26,7 +26,8 @@ class BDF(ImplicitSolver):
 
     The coefficients assume equal timesteps. A step of another size than the
     one before it, such as a shortened last step of a run, restarts the
-    history with the startup method.
+    history with the startup method. An event restarts it as well, because
+    the solution before the event does not continue after it.
 
     Attributes
     ----------
@@ -190,15 +191,24 @@ class BDF(ImplicitSolver):
         if initial_value is not None:
             self.initial_value = initial_value
 
-        #clear history (BDF solution buffer)
-        self.history.clear()
-        self._history_dt = None
-
         #overwrite state with initial value (ensure array format)
         self.x = np.atleast_1d(self.initial_value).copy()
 
         #reset startup solver
         self.startup.reset(initial_value)
+
+        #start without history
+        self.restart()
+
+
+    def restart(self):
+        """Restart the integration from the current state at a discontinuity.
+        The history of past timesteps is dropped, the startup method builds 
+        it up again from the current state.
+        """
+        self.history.clear()
+        self._history_dt = None
+        self._needs_startup = True
 
 
     def buffer(self, dt):
@@ -216,7 +226,7 @@ class BDF(ImplicitSolver):
         #the coefficients assume equal timesteps, a step of another size
         #restarts the history
         if self._history_dt is not None and dt != self._history_dt:
-            self.history.clear()
+            self.restart()
         self._history_dt = dt
 
         #add current solution to history

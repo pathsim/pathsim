@@ -610,6 +610,14 @@ class Block:
         if self.engine: self.engine.buffer(dt)
 
 
+    def restart(self):
+        """Restart the integration engine of the block from its current state
+        at a discontinuity such as an event, if the block has an integration
+        engine. Multistep methods drop the history of past timesteps.
+        """
+        if self.engine: self.engine.restart()
+
+
     # methods for sampling data ---------------------------------------------------------
     
     @property
