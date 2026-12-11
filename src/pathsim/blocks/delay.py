@@ -34,7 +34,7 @@ class Delay(Block):
         y(t) =
         \\begin{cases}
         x(t - \\tau) & , t \\geq \\tau \\\\
-        0            & , t < \\tau
+        y_0          & , t < \\tau
         \\end{cases}
 
     **Discrete mode** (``sampling_period`` provided):
@@ -43,7 +43,13 @@ class Delay(Block):
 
     .. math::
 
-        y[k] = x[k - N]
+        y[k] =
+        \\begin{cases}
+        x[k - N] & , k \\geq N \\\\
+        y_0      & , k < N
+        \\end{cases}
+
+    In both modes, ``y_0`` is the initial value of the block.
 
     Note
     ----
@@ -56,7 +62,8 @@ class Delay(Block):
     Note
     ----
     This block supports vector input, meaning we can have multiple parallel
-    delay paths through this block.
+    delay paths through this block. The initial value then has one entry
+    per delay path.
 
 
     Example
@@ -67,6 +74,9 @@ class Delay(Block):
 
         #5 time units delay
         D = Delay(tau=5)
+
+        #5 time units delay, output 1.0 until the delayed input arrives
+        D = Delay(tau=5, initial_value=1.0)
 
     Discrete-time N-sample delay (10 samples):
 
@@ -80,6 +90,9 @@ class Delay(Block):
         delay time constant in seconds
     sampling_period : float, None
         sampling period for discrete mode, default is continuous mode
+    initial_value : float, array
+        initial value of the delay, which is the output before the
+        delayed input arrives
 
     Attributes
     ----------
@@ -93,11 +106,14 @@ class Delay(Block):
     linearizable = False
 
 
-    def __init__(self, tau=1e-3, sampling_period=None):
+    def __init__(self, tau=1e-3, sampling_period=None, initial_value=0.0):
         super().__init__()
 
         #time delay in seconds
         self.tau = tau
+
+        #output before the delayed input arrives
+        self.initial_value = initial_value
 
         #params for sampling
         self.sampling_period = sampling_period
@@ -105,13 +121,13 @@ class Delay(Block):
         if sampling_period is None:
 
             #continuous mode: adaptive buffer with interpolation
-            self._buffer = AdaptiveBuffer(self.tau)
+            self._buffer = AdaptiveBuffer(self.tau, self.initial_value)
 
         else:
 
             #discrete mode: ring buffer with N-sample delay
             self._n = max(1, round(self.tau / self.sampling_period))
-            self._ring = deque([0.0] * self._n, maxlen=self._n + 1)
+            self._ring = deque([self.initial_value] * self._n, maxlen=self._n + 1)
 
             #flag to indicate this is a timestep to sample
             self._sample_next_timestep = False
@@ -137,6 +153,15 @@ class Delay(Block):
         return 0
 
 
+    def set_solver(self, Solver, parent, **solver_args):
+        """The delay has no integration engine. Its 'initial_value' is the
+        output before the delayed input arrives and not an initial state,
+        so this overrides 'Block.set_solver', which creates an engine for
+        every block that has an 'initial_value'.
+        """
+        pass
+
+
     def reset(self):
         super().reset()
 
@@ -146,7 +171,7 @@ class Delay(Block):
         else:
             #clear the ring buffer
             self._ring.clear()
-            self._ring.extend([0.0] * self._n)
+            self._ring.extend([self.initial_value] * self._n)
 
 
     def to_checkpoint(self, prefix, recordings=False):
@@ -162,7 +187,7 @@ class Delay(Block):
             #discrete mode: ring buffer
             samples = list(self._ring)
             if len(self.inputs) > 1:
-                #pad the initial scalar zeros and any narrower channel history
+                #pad scalar initial values and any narrower channel history
                 samples = [np.pad(np.atleast_1d(u), (0, len(self.inputs) - np.size(u)))
                            for u in samples]
             npz_data[f"{prefix}/ring"] = np.array(samples)
