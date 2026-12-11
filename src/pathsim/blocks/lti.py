@@ -87,7 +87,7 @@ class StateSpace(Block):
     """
 
     #continuous states, integrated by the engine from 'initial_value'
-    has_engine = True
+    is_dynamic = True
 
     def __init__(self,
                  A=-1.0, B=1.0, C=-1.0, D=1.0,

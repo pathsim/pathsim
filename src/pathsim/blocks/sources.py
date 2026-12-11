@@ -366,7 +366,7 @@ class SinusoidalPhaseNoiseSource(Block):
     """
 
     #continuous states, integrated by the engine from 'initial_value'
-    has_engine = True
+    is_dynamic = True
 
     input_port_labels = {}
     output_port_labels = {"out":0}
@@ -567,7 +567,7 @@ class ChirpPhaseNoiseSource(Block):
     """
 
     #continuous states, integrated by the engine from 'initial_value'
-    has_engine = True
+    is_dynamic = True
 
     input_port_labels = {}
     output_port_labels = {"out":0}
