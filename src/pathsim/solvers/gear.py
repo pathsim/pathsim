@@ -91,6 +91,9 @@ class GEAR(ImplicitSolver):
     The adaptive timestep BDF coefficients are dynamically computed at the 
     beginning of each timestep from the buffered previous timsteps.
 
+    An event restarts the history with the startup method, because the
+    solution before the event does not continue after it.
+
     Notes
     -----
     Not to be used directly!
@@ -286,15 +289,24 @@ class GEAR(ImplicitSolver):
         if initial_value is not None:
             self.initial_value = initial_value
 
-        #clear buffers
-        self.history.clear()
-        self.history_dt.clear()
-
         #overwrite state with initial value (ensure array format)
         self.x = np.atleast_1d(self.initial_value).copy()
 
         #reset startup solver
         self.startup.reset(initial_value)
+
+        #start without history
+        self.restart()
+
+
+    def restart(self):
+        """Restart the integration from the current state at a discontinuity.
+        The history of past timesteps is dropped, the startup method builds
+        it up again from the current state.
+        """
+        self.history.clear()
+        self.history_dt.clear()
+        self._needs_startup = True
 
 
     def buffer(self, dt):
@@ -315,11 +327,12 @@ class GEAR(ImplicitSolver):
         self.history.appendleft(self.x)
         self.history_dt.appendleft(dt)
 
-        #flag for startup method
-        self._needs_startup = len(self.history) < self.n
+        #flag for startup method, the history is not full
+        self._needs_startup = len(self.history) < self.history.maxlen
 
-        #buffer with startup method
+        #buffer with startup method, starting from the current state
         if self._needs_startup:
+            self.startup.state = self.x
             self.startup.buffer(dt)
 
         #precompute coefficients here, where buffers are available
@@ -711,46 +724,23 @@ class GEAR52A(GEAR):
     def __init__(self, *solver_args, **solver_kwargs):
         super().__init__(*solver_args, **solver_kwargs)
 
-        #initial integration order
-        self.n = 2
-
         #minimum and maximum BDF order to select
         self.n_min, self.n_max = 2, 5
+
+        #initial integration order
+        self.n = self.n_min
 
         #gear, here 6
         self.history = deque([], maxlen=6)
         self.history_dt = deque([], maxlen=6)
 
 
-    def buffer(self, dt):
-        """Buffer the state and timestep. Dynamically precompute 
-        the variable timestep BDF coefficients on the fly for the 
-        current timestep.
-        
-        Parameters
-        ----------
-        dt : float
-            integration timestep
+    def restart(self):
+        """Restart the integration from the current state at a discontinuity
+        with the startup method and the minimum order, see 'GEAR.restart'.
         """
-
-        #reset optimizer
-        self.opt.reset()
-    
-        #add to histories (solution and timestep)            
-        self.history.appendleft(self.x)
-        self.history_dt.appendleft(dt)
-
-        #flag for startup method
-        self._needs_startup = len(self.history) < 6
-
-        #buffer with startup method
-        if self._needs_startup:
-            self.startup.buffer(dt)
-
-        #precompute coefficients here, where buffers are available
-        self.F, self.K = {}, {}
-        for n, _ in enumerate(self.history_dt, 1):
-            self.F[n], self.K[n] = compute_bdf_coefficients(n, np.array(self.history_dt))
+        super().restart()
+        self.n = self.n_min
 
 
     # methods for adaptive timestep solvers --------------------------------------------

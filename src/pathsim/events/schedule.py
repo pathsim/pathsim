@@ -77,9 +77,13 @@ class Schedule(Event):
 
     def _next(self):
         """
-        return the next period break
+        return the next period break, or 'None' if the next period
+        break is after the end of the schedule
         """
-        return self.t_start + len(self._times) * self.t_period
+        t_next = self.t_start + len(self._times) * self.t_period
+        if self.t_end is not None and t_next > self.t_end:
+            return None
+        return t_next
 
 
     def _spacing(self):
@@ -142,10 +146,13 @@ class Schedule(Event):
         
         Returns
         -------
-        float
-            estimated time until next event
+        float | None
+            estimated time until next event, 'None' if no event is left
         """
-        return self._next() - t
+        t_next = self._next()
+        if t_next is None:
+            return None
+        return t_next - t
 
 
     def buffer(self, t):
@@ -178,11 +185,11 @@ class Schedule(Event):
             interpolated event location ratio in timestep
         """
 
-        #get next period break
+        #get next scheduled event
         t_next = self._next()
 
-        #end time reached? -> deactivate event, quit early
-        if self.t_end is not None and t_next > self.t_end:
+        #no event left -> deactivate event, quit early
+        if t_next is None:
             self.off()
             return False, False, 1.0
 
@@ -267,11 +274,12 @@ class ScheduleList(Schedule):
 
 
     def _next(self):
-        """return the next event from the event time list by index"""
+        """return the next event from the event time list by index,
+        or 'None' if all events of the list are resolved"""
         _n = len(self._times)
         if _n < len(self.times_evt):
             return self.times_evt[_n]
-        return self.times_evt[-1]
+        return None
 
 
     def _spacing(self):
@@ -282,55 +290,3 @@ class ScheduleList(Schedule):
         if _n + 1 < len(self.times_evt):
             return self.times_evt[_n + 1] - self.times_evt[_n]
         return float("inf")
-
-
-    def detect(self, t):
-        """Check if the event condition is satisfied, i.e. if the 
-        time period switch is within the current timestep.
-        
-        Parameters
-        ----------
-        t : float
-            evaluation time for detection 
-        
-        Returns
-        -------
-        detected : bool
-            was an event detected?
-        close : bool
-            are we close to the event?
-        ratio : float
-            interpolated event location ratio in timestep
-        """
-
-        #check if out of bounds
-        _n = len(self._times)
-        if _n >= len(self.times_evt): 
-            self.off()
-            return False, False, 1.0
-
-        #get next event time
-        t_next = self._next()
-
-        #effective tolerance, covering the drift of the simulation clock
-        _tol = self._tolerance_at(t)
-
-        #no event -> quit early (see 'Schedule.detect')
-        if t_next > t + _tol:
-            return False, False, 1.0
-
-        #are we close enough to the scheduled event?
-        if abs(t_next - t) <= _tol:
-            return True, True, 1.0
-
-        #unpack history
-        _, _t = self._history
-
-        #have we already passed the event -> first timestep
-        if _t >= t_next:
-            return True, True, 0.0
-
-        #whats the timestep ratio?
-        ratio = (t_next - _t) / np.clip(t - _t, TOLERANCE, None)
-
-        return True, False, ratio

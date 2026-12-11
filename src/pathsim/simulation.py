@@ -52,7 +52,7 @@ from .blocks.lti import StateSpace
 from .events._event import Event
 
 from .connection import Connection
-from .exceptions import StopSimulation, ConvergenceError
+from .exceptions import StopSimulation, ConvergenceError, TimestepError
 
 
 # TRANSIENT SIMULATION CLASS ============================================================
@@ -128,7 +128,11 @@ class Simulation:
         default see ´SIM_TIMESTEP´ in ´_constants.py´
     dt_min : float
         lower bound for transient simulation timestep, 
-        default see ´SIM_TIMESTEP_MIN´ in ´_constants.py´
+        default see ´SIM_TIMESTEP_MIN´ in ´_constants.py´;
+        an adaptive timestep at 'dt_min' that the error control rejects
+        raises 'TimestepError', one whose implicit solve does not converge
+        raises 'ConvergenceError', and an event within it is resolved at
+        its end
     dt_max : float
         upper bound for transient simulation timestep, 
         default see ´SIM_TIMESTEP_MAX´ in ´_constants.py´
@@ -1328,6 +1332,36 @@ class Simulation:
         return False, total_evals, self.iterations_max
 
 
+    def _solve_error(self, message, t, dt):
+        """Error of an implicit solve that did not converge, with the residuals
+        and the observed contraction rates of the blocks from the solve tracker
+        and the linearized analysis of the solve from 'solve_analysis' at its
+        last iterate. The error is logged and goes into the diagnostics snapshot.
+
+        Parameters
+        ----------
+        message : str
+            first line of the message, the residuals of the blocks follow
+        t : float
+            evaluation time of the solve
+        dt : float
+            timestep of the solve
+
+        Returns
+        -------
+        ConvergenceError
+            error with the analysis of the solve
+        """
+        details = self._solve_tracker.details(lambda b: b.__class__.__name__)
+        error = ConvergenceError(
+            "{}\n{}".format(message, "\n".join(details)),
+            [self.solve_analysis(t, dt)]
+            )
+        self.logger.error(str(error))
+        self._snapshot(t, error.analysis)
+        return error
+
+
     def steadystate(self, reset=False): 
         """Find steady state solution (DC operating point) of the system 
         by switching all blocks to steady state solver, solving the 
@@ -1382,15 +1416,11 @@ class Simulation:
 
             #catch non convergence, with the linearized analysis of the solve
             if not success:
-                details = self._solve_tracker.details(lambda b: b.__class__.__name__)
-                error = ConvergenceError(
-                    "STEADYSTATE -> FAILED (evals: {}, iters: {}, runtime: {})\n{}".format(
-                        evals, iters, T, "\n".join(details)),
-                    [self.solve_analysis()]
+                raise self._solve_error(
+                    "STEADYSTATE -> FAILED (evals: {}, iters: {}, runtime: {})".format(
+                        evals, iters, T),
+                    self.time, self.dt
                     )
-                self.logger.error(str(error))
-                self._snapshot(self.time, error.analysis)
-                raise error
 
             #sample result
             self._sample(self.time, self.dt)
@@ -1790,6 +1820,20 @@ class Simulation:
             if block: block.buffer(dt)
 
 
+    def _restart(self):
+        """Restart the integration engines from the current states after
+        events are resolved. An event is a discontinuity, so the history of
+        multistep methods from before the event is not valid after it.
+        """
+
+        #restart the dummy engine (allways)
+        self.engine.restart()
+
+        #restart the engines of stateful blocks
+        for block in self._blocks_dyn:
+            if block: block.restart()
+
+
     def _step(self, t, dt):
         """Performs the 'step' method for dynamical blocks with internal 
         states that have a numerical integration engine. 
@@ -1830,6 +1874,41 @@ class Simulation:
             self._step_tracker.record(block, suc, err_norm, scl)
 
         return self._step_tracker.success, self._step_tracker.max_error, self._step_tracker.scale
+
+
+    def _step_error(self, t, dt):
+        """Error of an adaptive timestep that the error control rejects at the
+        minimum timestep, with the scaled local truncation error of the blocks
+        that rejected it from the step tracker. The error is logged and goes
+        into the diagnostics snapshot.
+
+        Parameters
+        ----------
+        t : float
+            time at the start of the timestep
+        dt : float
+            timestep
+
+        Returns
+        -------
+        TimestepError
+            error with the scaled errors of the blocks that rejected the step
+        """
+        errors = {
+            block: err_norm
+            for block, (suc, err_norm, _) in self._step_tracker.errors.items()
+            if not suc
+            }
+        details = [f"  {block.__class__.__name__}: {err:.2e}" for block, err in errors.items()]
+        error = TimestepError(
+            "TRANSIENT -> FAILED at t={:.6e}, the error control rejects the timestep dt_min={:.2e}, "
+            "scaled local truncation errors:\n{}".format(
+                t, dt, "\n".join(details)),
+            errors
+            )
+        self.logger.error(str(error))
+        self._snapshot(t)
+        return error
 
 
     # timestepping ----------------------------------------------------------------
@@ -1946,8 +2025,11 @@ class Simulation:
 
         - Explicit solvers: Uses `_update()` for system evaluation
         - Implicit solvers: Uses `_solve()` for implicit update equation
-        - Adaptive solvers (with adaptive=True): Reverts timestep if error too large
-          or event not close
+        - Adaptive solvers (with adaptive=True): Reverts timestep if error too large,
+          implicit solve not converged or event not close. A timestep at or below
+          'dt_min' is not reverted for an event, the event is resolved at its end.
+          If it fails for the error or the implicit solve, it raises
+          'TimestepError' or 'ConvergenceError'
         - Fixed solvers (or adaptive=False): Always completes timestep, resolves
           events at detected time
 
@@ -1998,6 +2080,9 @@ class Simulation:
         if dt is None:
             dt = self.dt
 
+        #an adaptive timestep at the minimum has no smaller one to retry with
+        is_final = is_adaptive and dt <= self.dt_min
+
         #buffer events and dynamic blocks before timestep
         self._buffer(self.time, dt)
 
@@ -2013,7 +2098,17 @@ class Simulation:
 
                     #implicit solver didn't converge
                     if not success:
-                        if is_adaptive:
+                        if is_final:
+                            #no smaller timestep to retry with: error with
+                            #the analysis of the solve at its last iterate
+                            error = self._solve_error(
+                                "TRANSIENT -> FAILED at t={:.6e}, the implicit solve does not converge "
+                                "at dt_min={:.2e} (iters: {})".format(self.time, dt, solver_its),
+                                time_stage, dt
+                                )
+                            self._revert(self.time)
+                            raise error
+                        elif is_adaptive:
                             #adaptive stepping: a non-converged solve is
                             #the expected signal to halve the step and
                             #retry. revert silently — same handling as the
@@ -2037,9 +2132,12 @@ class Simulation:
                 #step dynamic blocks, get error estimate
                 success, error_norm, scale = self._step(time_stage, dt)
 
-                #adaptive: revert if local truncation error too large
+                #adaptive: revert if local truncation error too large,
+                #error if there is no smaller timestep to retry with
                 if not success and is_adaptive:
                     self._revert(self.time)
+                    if is_final:
+                        raise self._step_error(self.time, dt)
                     return False, error_norm, scale, total_evals + 1, total_solver_its
 
         #system time after timestep
@@ -2050,10 +2148,12 @@ class Simulation:
         total_evals += 1
 
         #handle detected events chronologically
-        for event, close, ratio in self._detected_events(time_dt):
+        detected_events = self._detected_events(time_dt)
+        for event, close, ratio in detected_events:
             if is_adaptive:
-                #adaptive: only resolve if close enough to event
-                if close:
+                #adaptive: only resolve if close enough to event, or if
+                #the timestep cannot get any closer
+                if close or is_final:
                     event.resolve(time_dt)
                     self._update(time_dt)
                     total_evals += 1
@@ -2066,6 +2166,10 @@ class Simulation:
                 event.resolve(self.time + ratio * dt)
                 self._update(time_dt)
                 total_evals += 1
+
+        #the next timestep starts after the resolved events
+        if detected_events:
+            self._restart()
 
         #update diagnostics snapshot for this timestep
         self._snapshot(time_dt)
@@ -2175,13 +2279,18 @@ class Simulation:
             self._update(self.time)
 
             #catch and resolve initial events
-            for event, *_ in self._detected_events(self.time):
+            detected_events = self._detected_events(self.time)
+            for event, *_ in detected_events:
 
                 #resolve events directly
                 event.resolve(self.time)
 
                 #evaluate system function again -> propagate event
                 self._update(self.time)
+
+            #the first timestep starts after the resolved events
+            if detected_events:
+                self._restart()
 
         except StopSimulation as e:
             self.logger.info(f"STOP (StopSimulation: '{e}')")
