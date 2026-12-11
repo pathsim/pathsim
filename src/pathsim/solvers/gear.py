@@ -189,10 +189,7 @@ class GEAR(ImplicitSolver):
         """
         if from_engine is not None:
             #inherit tolerances from existing engine if not specified
-            if "tolerance_lte_rel" not in solver_kwargs:
-                solver_kwargs["tolerance_lte_rel"] = from_engine.tolerance_lte_rel
-            if "tolerance_lte_abs" not in solver_kwargs:
-                solver_kwargs["tolerance_lte_abs"] = from_engine.tolerance_lte_abs
+            solver_kwargs = {**from_engine.tolerances(), **solver_kwargs}
 
             #create new solver (this initializes startup in __init__)
             engine = cls(initial_value, parent, **solver_kwargs)

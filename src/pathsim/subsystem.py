@@ -28,6 +28,7 @@ from .utils.deprecation import deprecated
 from ._constants import (
     SIM_ITERATIONS_MAX,
     SIM_TOLERANCE_FPI,
+    SIM_TOLERANCE_FPI_REL,
     LOG_ENABLE
     )
 
@@ -132,9 +133,13 @@ class Subsystem(Block):
     connections : list[Connection] | None
         internal connections of the subsystem
     events : list[Event] | None
+        internal events of the subsystem
     tolerance_fpi : float
-        absolute tolerance for convergence of algebraic loops
+        absolute tolerance for convergence of algebraic loops,
         default see ´SIM_TOLERANCE_FPI´ in ´_constants.py´
+    tolerance_fpi_rel : float
+        relative tolerance for convergence of algebraic loops,
+        default see ´SIM_TOLERANCE_FPI_REL´ in ´_constants.py´
     iterations_max : int
         maximum allowed number of iterations for algebraic loop 
         solver, default see ´SIM_ITERATIONS_MAX´ in ´_constants.py´
@@ -157,6 +162,7 @@ class Subsystem(Block):
         connections=None,
         events=None,
         tolerance_fpi=SIM_TOLERANCE_FPI, 
+        tolerance_fpi_rel=SIM_TOLERANCE_FPI_REL,
         iterations_max=SIM_ITERATIONS_MAX
         ):
 
@@ -168,6 +174,7 @@ class Subsystem(Block):
 
         #error tolerance for alg. loop solver
         self.tolerance_fpi = tolerance_fpi
+        self.tolerance_fpi_rel = tolerance_fpi_rel
 
         #max iterations for internal alg. loop solver
         self.iterations_max = iterations_max
@@ -405,7 +412,8 @@ class Subsystem(Block):
         #create boosters for loop closing connections
         if self.graph.has_loops:
             self.boosters = [
-                ConnectionBooster(conn) for conn in self.graph.loop_closing_connections()
+                ConnectionBooster(conn, self.tolerance_fpi, self.tolerance_fpi_rel) 
+                for conn in self.graph.loop_closing_connections()
             ]
 
 
@@ -869,7 +877,7 @@ class Subsystem(Block):
         if self.graph.has_loops:
             solve_loops(
                 self.graph, self.boosters, self._loop_tracker, t,
-                self.tolerance_fpi, self.iterations_max
+                self.iterations_max
                 )
 
         

@@ -26,6 +26,7 @@ from ._constants import (
     SIM_TIMESTEP_MIN,
     SIM_TIMESTEP_MAX,
     SIM_TOLERANCE_FPI,
+    SIM_TOLERANCE_FPI_REL,
     SIM_ITERATIONS_MAX,
     LOG_ENABLE
     )
@@ -70,8 +71,9 @@ class Simulation:
     time blocks in each timestep. Dont change this unless you know that the actual path is 
     shorter or something similar that prohibits instant time information flow. 
 
-    Convergence check for the fixed-point iteration loop with 'tolerance_fpi' is based on 
-    max absolute error (max-norm) to previous iteration and should not be touched.
+    The fixed-point iterations of the algebraic loops and of the implicit update equations 
+    have converged when every residual is within 'tolerance_fpi + tolerance_fpi_rel * |x|', 
+    in the same form as the step size control with 'tolerance_lte_abs' and 'tolerance_lte_rel'.
 
     Multiple numerical integrators are implemented in the 'pathsim.solvers' module. 
     The default solver is a fixed timestep 2nd order Strong Stability Preserving Runge Kutta 
@@ -135,6 +137,10 @@ class Simulation:
         absolute tolerance for convergence of algebraic loops 
         and internal optimizers of implicit ODE solvers, 
         default see ´SIM_TOLERANCE_FPI´ in ´_constants.py´
+    tolerance_fpi_rel : float
+        relative tolerance for convergence of algebraic loops 
+        and internal optimizers of implicit ODE solvers, 
+        default see ´SIM_TOLERANCE_FPI_REL´ in ´_constants.py´
     iterations_max : int
         maximum allowed number of iterations for implicit ODE 
         solver optimizers and algebraic loop solver, 
@@ -188,6 +194,7 @@ class Simulation:
         dt_max=SIM_TIMESTEP_MAX,
         Solver=SSPRK22,
         tolerance_fpi=SIM_TOLERANCE_FPI,
+        tolerance_fpi_rel=SIM_TOLERANCE_FPI_REL,
         iterations_max=SIM_ITERATIONS_MAX,
         log=LOG_ENABLE,
         diagnostics=False,
@@ -220,11 +227,12 @@ class Simulation:
         #internal algebraic loop solvers -> initialized later
         self.boosters = None
 
-        #error tolerance for fixed point loop and implicit solver
-        self.tolerance_fpi = tolerance_fpi
-
-        #additional solver parameters
-        self.solver_kwargs = solver_kwargs
+        #solver parameters, with the tolerances of the fixed point loop and implicit solver
+        self.solver_kwargs = {
+            "tolerance_fpi": tolerance_fpi, 
+            "tolerance_fpi_rel": tolerance_fpi_rel, 
+            **solver_kwargs
+            }
 
         #iterations for fixed-point loop
         self.iterations_max = iterations_max
@@ -440,7 +448,8 @@ class Simulation:
                 "dt_min": self.dt_min,
                 "dt_max": self.dt_max,
                 "solver": self.Solver.__name__,
-                "tolerance_fpi": self.tolerance_fpi,
+                "tolerance_fpi": self.solver_kwargs["tolerance_fpi"],
+                "tolerance_fpi_rel": self.solver_kwargs["tolerance_fpi_rel"],
                 "iterations_max": self.iterations_max,
             },
             "blocks": [],
@@ -742,11 +751,7 @@ class Simulation:
         self._graph_dirty = False
         self._structure_version = Block._structure_version
 
-        #create boosters for loop closing connections
-        if self.graph.has_loops:
-            self.boosters = [
-                ConnectionBooster(conn) for conn in self.graph.loop_closing_connections()
-            ]
+        self._create_boosters()
 
         #log block summary
         num_dynamic = len(self._blocks_dyn)
@@ -790,6 +795,21 @@ class Simulation:
 
     # solver management -----------------------------------------------------------
 
+    def _create_boosters(self):
+        """Create the boosters for the loop closing connections of the graph,
+        with the tolerances of the simulation.
+        """
+        if self.graph.has_loops:
+            self.boosters = [
+                ConnectionBooster(
+                    conn, 
+                    self.solver_kwargs["tolerance_fpi"], 
+                    self.solver_kwargs["tolerance_fpi_rel"]
+                    ) 
+                for conn in self.graph.loop_closing_connections()
+            ]
+
+
     def _set_solver(self, Solver=None, **solver_kwargs):
         """Initialize all blocks with solver for numerical integration
         and tolerance for local truncation error ´tolerance_lte´.
@@ -823,6 +843,10 @@ class Simulation:
             #add dynamic blocks to list
             if block.engine:
                 self._blocks_dyn.append(block)
+
+        #the loop solvers take the tolerances from the solver parameters
+        if self.graph is not None:
+            self._create_boosters()
 
         #logging message
         self.logger.info(
@@ -1213,7 +1237,7 @@ class Simulation:
             if self.graph.has_loops:
                 solve_loops(
                     self.graph, self.boosters, self._loop_tracker, t,
-                    self.tolerance_fpi, self.iterations_max
+                    self.iterations_max
                     )
 
         except ConvergenceError as e:
@@ -1294,7 +1318,7 @@ class Simulation:
                 self._solve_tracker.record(block, block.solve(t, dt))
 
             #check for convergence
-            if self._solve_tracker.converged(self.tolerance_fpi):
+            if self._solve_tracker.converged():
                 self._solve_tracker.iterations = it + 1
                 return True, total_evals, it + 1
 
@@ -1627,14 +1651,16 @@ class Simulation:
                     self._pss_integrate(t0, period, _dt)
                     x1 = np.concatenate(self._pss_get_state())
 
-                    #accelerated fixed-point step on P(x0) = x0
-                    x_new, residual = acc.step(x0, x1)
+                    #accelerated fixed-point step on P(x0) = x0, the shooting
+                    #residual is the largest change of the state over the period
+                    x_new, _ = acc.step(x0, x1)
+                    residual = float(np.max(np.abs(x1 - x0)))
 
                     #rewind to the cycle start with the updated initial state
                     self.time = t0
                     self._pss_set_state(np.split(x_new, _split))
 
-                    if residual < tolerance:
+                    if residual <= tolerance:
                         success = True
                         break
             finally:

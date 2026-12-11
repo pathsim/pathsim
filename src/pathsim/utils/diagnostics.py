@@ -125,26 +125,22 @@ class ConvergenceTracker:
             self.max_error = error
 
 
-    def converged(self, tolerance):
-        """Check if max error is within tolerance."""
-        return self.max_error <= tolerance
+    def converged(self):
+        """Check if every error is within its tolerance, the errors are
+        relative to their tolerances, converged at 1 or less."""
+        return self.max_error <= 1.0
 
 
-    def unconverged(self, tolerance):
+    def unconverged(self):
         """Objects whose error of the most recent iteration is not within
-        tolerance.
-
-        Parameters
-        ----------
-        tolerance : float
-            tolerance of the errors, as for 'converged'
+        its tolerance, see 'converged'.
 
         Returns
         -------
         list
             objects that did not converge
         """
-        return [obj for obj, err in self.errors.items() if err > tolerance]
+        return [obj for obj, err in self.errors.items() if err > 1.0]
 
 
     def rates(self):

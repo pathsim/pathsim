@@ -323,11 +323,13 @@ class TestConvergenceTrackerUnit(unittest.TestCase):
 
     def test_record_and_converge(self):
         t = ConvergenceTracker()
-        t.record("a", 1e-5)
-        t.record("b", 1e-8)
-        self.assertAlmostEqual(t.max_error, 1e-5)
-        self.assertTrue(t.converged(1e-4))
-        self.assertFalse(t.converged(1e-6))
+        #errors relative to their tolerances, converged at 1 or less
+        t.record("a", 0.5)
+        t.record("b", 1e-3)
+        self.assertAlmostEqual(t.max_error, 0.5)
+        self.assertTrue(t.converged())
+        t.record("c", 2.0)
+        self.assertFalse(t.converged())
 
     def test_begin_iteration_clears(self):
         t = ConvergenceTracker()
@@ -366,9 +368,9 @@ class TestConvergenceTrackerUnit(unittest.TestCase):
 
     def test_unconverged(self):
         t = ConvergenceTracker()
-        t.record("a", 1e-3)
-        t.record("b", 1e-9)
-        self.assertEqual(t.unconverged(1e-6), ["a"])
+        t.record("a", 3.0)
+        t.record("b", 0.1)
+        self.assertEqual(t.unconverged(), ["a"])
 
 
 class TestStepTrackerUnit(unittest.TestCase):

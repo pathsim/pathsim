@@ -15,6 +15,8 @@ import numpy as np
 from .anderson import Anderson
 from ..exceptions import ConvergenceError
 
+from .._constants import SIM_TOLERANCE_FPI, SIM_TOLERANCE_FPI_REL
+
 
 # CLASS =================================================================================
 
@@ -28,6 +30,10 @@ class ConnectionBooster:
     ----------
     connection : Connection
         connection instance to be boosted with an algebraic loop accelerator
+    tolerance_fpi : float
+        absolute tolerance for the fixed-point residual of the connection value
+    tolerance_fpi_rel : float
+        relative tolerance for the fixed-point residual of the connection value
 
     Attributes
     ----------
@@ -37,12 +43,16 @@ class ConnectionBooster:
         history, previous evaliation of the connection value
     """
 
-    def __init__(self, connection):
+    def __init__(self, connection, tolerance_fpi=SIM_TOLERANCE_FPI, 
+                 tolerance_fpi_rel=SIM_TOLERANCE_FPI_REL):
         self.connection = connection
         self.history = self.get()
 
-        # initialize optimizer (default args)
-        self.accelerator = Anderson()
+        # initialize optimizer
+        self.accelerator = Anderson(
+            tolerance_abs=tolerance_fpi, 
+            tolerance_rel=tolerance_fpi_rel
+            )
 
 
     def __bool__(self):
@@ -93,7 +103,8 @@ class ConnectionBooster:
         Returns
         -------
         res : float
-            fixed point residual of internal lixed point accelerator
+            fixed point residual of the internal accelerator relative to its 
+            tolerance, converged at 1 or less
         """
         _val, res = self.accelerator.step(self.history, self.get())
         self.set(_val)
@@ -103,7 +114,7 @@ class ConnectionBooster:
 
 # LOOP SOLVER ===========================================================================
 
-def solve_loops(graph, boosters, tracker, t, tolerance, iterations_max):
+def solve_loops(graph, boosters, tracker, t, iterations_max):
     """Algebraic loop solve of a system with accelerated fixed-point iterations
     on the broken loop directed graph. The blocks of the broken loops are
     evaluated in the order of their algebraic depth, and the boosters of the
@@ -120,9 +131,8 @@ def solve_loops(graph, boosters, tracker, t, tolerance, iterations_max):
     tracker : ConvergenceTracker
         tracker for the residuals of the boosters
     t : float
-        evaluation time for system function
-    tolerance : float
-        tolerance for the fixed-point residuals of the boosters
+        evaluation time for system function, the boosters measure their
+        residuals relative to their tolerances, converged at 1 or less
     iterations_max : int
         maximum number of fixed-point iterations
 
@@ -159,7 +169,7 @@ def solve_loops(graph, boosters, tracker, t, tolerance, iterations_max):
             tracker.record(con_booster, con_booster.update())
 
         #check convergence
-        if tracker.converged(tolerance):
+        if tracker.converged():
             tracker.iterations = iteration
             return
 
@@ -169,5 +179,5 @@ def solve_loops(graph, boosters, tracker, t, tolerance, iterations_max):
     raise ConvergenceError(
         "algebraic loop not converged (iters: {}, err: {:.2e})\n{}".format(
             iterations_max, tracker.max_error, "\n".join(details)),
-        connections=[b.connection for b in tracker.unconverged(tolerance)]
+        connections=[b.connection for b in tracker.unconverged()]
         )

@@ -127,7 +127,7 @@ class TestESDIRK43(unittest.TestCase):
 
             with self.subTest(problem.name):
 
-                solver = ESDIRK43(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5)
+                solver = ESDIRK43(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5, tolerance_fpi=1e-8)
 
                 duration = problem.t_span[1] - problem.t_span[0]
                 
@@ -138,8 +138,7 @@ class TestESDIRK43(unittest.TestCase):
                     time_end=problem.t_span[1], 
                     dt=duration/100, 
                     dt_max=duration,
-                    adaptive=True,
-                    tolerance_fpi=1e-8
+                    adaptive=True
                     )
 
                 analytical_solution = problem.solution(time)
