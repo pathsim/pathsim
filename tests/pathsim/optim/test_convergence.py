@@ -513,18 +513,25 @@ class TestAnalysisSummary(unittest.TestCase):
 
 class TestSpectrumRestarts(unittest.TestCase):
 
+    def _operator(self, n):
+        return convergence.LinearOperator((n, n), matvec=lambda v: 0.5 * np.ravel(v), dtype=float)
+
     def test_partial_eigenvalues_after_restarts(self):
-        #a tightly clustered spectrum that does not converge within the restarts
-        #gives the eigenvalues that converged, or an error that the analysis records
-        n = 2000
-        d = 0.5 + 1e-9 * np.arange(n)
-        M = convergence.LinearOperator((n, n), matvec=lambda v: d * np.ravel(v), dtype=float)
-        with mock.patch.object(convergence, "CNV_EIGENVALUE_MAXITER", 2):
-            try:
-                eigvals, _ = convergence._spectrum(M)
-            except convergence.ArpackNoConvergence:
-                return
-        self.assertTrue(np.all(np.abs(eigvals - 0.5) < 1e-6))
+        #the eigenvalues that converged within the restarts are used
+        n = 2 * CNV_EIGENVALUES
+        partial = convergence.ArpackNoConvergence("no convergence", np.array([0.5]), np.ones((n, 1)))
+        with mock.patch.object(convergence, "eigs", side_effect=partial):
+            eigvals, eigvecs = convergence._spectrum(self._operator(n))
+        np.testing.assert_array_equal(eigvals, [0.5])
+        self.assertEqual(eigvecs.shape, (n, 1))
+
+    def test_no_eigenvalues_after_restarts(self):
+        #without any converged eigenvalue the error reaches the analysis, which records it
+        n = 2 * CNV_EIGENVALUES
+        none = convergence.ArpackNoConvergence("no convergence", np.array([]), np.zeros((n, 0)))
+        with mock.patch.object(convergence, "eigs", side_effect=none):
+            with self.assertRaises(convergence.ArpackNoConvergence):
+                convergence._spectrum(self._operator(n))
 
 
 # RUN TESTS LOCALLY ====================================================================
