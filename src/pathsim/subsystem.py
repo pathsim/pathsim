@@ -17,7 +17,7 @@ from .connection import Connection
 from .blocks._block import Block
 
 from .optim.booster import ConnectionBooster
-from .optim.linearization import assemble_from_ports
+from .optim.linearization import assemble_from_ports, loop_gains
 
 from .utils.graph import Graph
 from .utils.register import Register
@@ -694,6 +694,29 @@ class Subsystem(Block):
             )
 
         return A, B, C, D
+
+
+    def loop_gains(self, t):
+        """Linearized loop gains of the algebraic cycles inside the subsystem
+        and inside nested subsystems, in the current operating point.
+
+        This is a pure query, see 'optim.linearization.loop_gains'.
+
+        Parameters
+        ----------
+        t : float
+            evaluation time
+
+        Returns
+        -------
+        gains : list[LoopGain]
+            one entry per algebraic cycle
+        """
+        gains = loop_gains(self.graph, t)
+        for block in self.blocks:
+            if isinstance(block, Subsystem):
+                gains.extend(block.loop_gains(t))
+        return gains
 
 
     # methods for discrete event management -------------------------------------------------

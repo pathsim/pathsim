@@ -12,6 +12,8 @@
 
 import numpy as np
 
+from dataclasses import dataclass
+
 from ..exceptions import LinearizationError
 
 
@@ -127,7 +129,8 @@ def assemble_from_ports(blocks, connections, in_cols, out_rows, t):
     blocks : list[Block]
         all blocks of the system
     connections : list[Connection]
-        all connections of the system
+        all connections of the system, sources and targets that are not in
+        'blocks' are ignored
     in_cols : list[list[tuple[Block, int]]]
         one entry per input column, each holding the (block, input row) pairs
         that this external input drives. Existing incoming connections at
@@ -192,12 +195,17 @@ def assemble_from_ports(blocks, connections, in_cols, out_rows, t):
             C_b[_w, _x] = _C
         D_b[_w, _v] = _D
 
-    #interconnection matrix 'L', broken target ports are left open
+    #interconnection matrix 'L', broken target ports are left open and
+    #endpoints outside of 'blocks' are not part of the assembled system
     L = np.zeros((n_v, n_w))
     for con in connections:
+        if con.source.block not in w_slices:
+            continue
         src_rows = con.source._get_output_indices()
         w_off = w_slices[con.source.block].start
         for trg in con.targets:
+            if trg.block not in v_slices:
+                continue
             v_off = v_slices[trg.block].start
             for src, dst in zip(src_rows, trg._get_input_indices()):
                 if (trg.block, int(dst)) in broken:
@@ -324,3 +332,108 @@ def assemble_statespace(blocks, connections, inputs, outputs, t):
         _port_labels(inputs, keys, inputs=True),
         _port_labels(outputs, keys, inputs=False)
         )
+
+
+# LOOP GAIN OF ALGEBRAIC CYCLES =========================================================
+
+@dataclass
+class LoopGain:
+    """Linearized loop gain of one algebraic cycle, see 'loop_gains'.
+
+    Attributes
+    ----------
+    blocks : list[Block]
+        blocks of the cycle
+    connections : list[Connection]
+        loop-closing connections of the cycle, the loop solver iterates
+        on their values
+    jacobian : np.ndarray | None
+        Jacobian of one sweep of the loop solver with respect to the values
+        of the loop-closing connections, 'None' if a block of the cycle has
+        no linear model
+    gain : float | None
+        spectral radius of 'jacobian', 'None' if it is not available
+    error : str | None
+        reason why the gain is not available
+    """
+    blocks: list
+    connections: list
+    jacobian: np.ndarray = None
+    gain: float = None
+    error: str = None
+
+
+def loop_gains(graph, t):
+    """Linearized loop gain of every algebraic cycle of a graph in the
+    current operating point of its blocks.
+
+    The loop solver ('Simulation._loops') evaluates the blocks of a cycle with
+    the values of its loop-closing connections held fixed and then updates
+    these values. Linearized, one such sweep maps the values 'y' as
+
+    .. math::
+
+        y_{k+1} = \\mathbf{J} y_k + c
+
+
+    where 'J' is the feedthrough matrix of the cycle with the loop-closing
+    connections cut, one input per cut channel at its targets and one output
+    per cut channel at its source. It is assembled from the local models of
+    the blocks with 'assemble_from_ports'.
+
+    The spectral radius of 'J' is the asymptotic contraction factor of the
+    plain fixed-point iteration. At or above 1 the plain iteration does not
+    converge and the loop solve depends on the Anderson acceleration, and an
+    eigenvalue at 1 makes the loop equations singular. For a single scalar
+    loop it is the magnitude of the product of the gains around the loop.
+
+    Note
+    ----
+    This is a pure query. For nonlinear blocks the gain holds in the current
+    operating point of the blocks only.
+
+    Parameters
+    ----------
+    graph : Graph
+        assembled graph of the system
+    t : float
+        evaluation time for the linearization
+
+    Returns
+    -------
+    gains : list[LoopGain]
+        one entry per algebraic cycle of the graph
+    """
+    gains = []
+    for blocks, closing in graph.cycles():
+
+        _blocks = set(blocks)
+        connections = [
+            con for blk in blocks for con in graph.outgoing_connections(blk)
+            ]
+
+        #one input column and one output row per channel of the cut connections
+        in_cols, out_rows = [], []
+        for con in closing:
+            for k, src in enumerate(con.source._get_output_indices()):
+                in_cols.append([
+                    (trg.block, int(trg._get_input_indices()[k]))
+                    for trg in con.targets if trg.block in _blocks
+                    ])
+                out_rows.append((con.source.block, int(src)))
+
+        try:
+            _, _, _, J, _ = assemble_from_ports(
+                blocks, connections, in_cols, out_rows, t
+                )
+        except LinearizationError as e:
+            gains.append(LoopGain(blocks, closing, error=str(e)))
+            continue
+
+        gains.append(LoopGain(
+            blocks, closing,
+            jacobian=J,
+            gain=float(np.max(np.abs(np.linalg.eigvals(J))))
+            ))
+
+    return gains

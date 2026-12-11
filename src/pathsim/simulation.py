@@ -32,7 +32,7 @@ from ._constants import (
 
 from .optim.booster import ConnectionBooster
 from .optim.anderson import Anderson
-from .optim.linearization import assemble_statespace
+from .optim.linearization import assemble_statespace, loop_gains
 
 from .utils.graph import Graph
 from .utils.analysis import Timer
@@ -50,6 +50,7 @@ from .blocks.lti import StateSpace
 from .events._event import Event
 
 from .connection import Connection
+from .subsystem import Subsystem
 from .exceptions import StopSimulation
 
 
@@ -760,6 +761,9 @@ class Simulation:
                 )
             )
 
+        #report the gains of the algebraic cycles in the current operating point
+        self.loop_gains()
+
 
     # topological checks ----------------------------------------------------------
 
@@ -994,6 +998,66 @@ class Simulation:
             input_labels=i_lbl,
             output_labels=o_lbl
             )
+
+
+    def loop_gains(self):
+        """Linearized loop gain of every algebraic cycle of the system and
+        of its subsystems in the current operating point, at 'self.time'.
+
+        The gain of a cycle is the spectral radius of the Jacobian of one
+        sweep of the algebraic loop solver with respect to the values of the
+        loop-closing connections, see 'optim.linearization.loop_gains'. At or
+        above 1 the fixed-point iteration does not contract and a warning is
+        logged for the cycle.
+
+        This runs when the graph is assembled, in the operating point that the
+        blocks have at that time. The gain of a cycle of linear blocks does
+        not depend on the operating point. For nonlinear blocks call it again
+        once the blocks are in the operating point of interest, e.g. after
+        'steadystate'. It does not evaluate the system function, so it also
+        works where the loop solve fails.
+
+        Note
+        ----
+        This is a pure query, the blocks are not modified.
+
+        Returns
+        -------
+        gains : list[LoopGain]
+            one entry per algebraic cycle with its blocks, loop-closing
+            connections, sweep Jacobian and gain
+        """
+        gains = loop_gains(self.graph, self.time)
+        for block in self.blocks:
+            if isinstance(block, Subsystem):
+                gains.extend(block.loop_gains(self.time))
+
+        if not gains:
+            return gains
+
+        available = [lg.gain for lg in gains if lg.gain is not None]
+        self.logger.info("LOOP GAINS (cycles: {}, max: {})".format(
+            len(gains), f"{max(available):.3g}" if available else "n/a"
+            ))
+
+        for lg in gains:
+            _blocks = ", ".join(type(blk).__name__ for blk in lg.blocks)
+            _closing = ", ".join(str(con) for con in lg.connections)
+
+            if lg.gain is None:
+                self.logger.info(
+                    f"LOOP GAIN not available for cycle [{_blocks}]: {lg.error}"
+                    )
+
+            #spectral radius 1 is the bound of contraction
+            elif lg.gain >= 1.0:
+                self.logger.warning(
+                    f"LOOP GAIN {lg.gain:.3g} >= 1 in algebraic cycle [{_blocks}] "
+                    f"closed by {_closing}, the fixed-point iteration of the "
+                    "loop solver does not contract in this operating point"
+                    )
+
+        return gains
 
 
     # event system helpers --------------------------------------------------------

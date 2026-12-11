@@ -8,11 +8,14 @@
 # IMPORTS ==============================================================================
 
 import unittest
+from unittest import mock
+
 import numpy as np
 
-from pathsim import Simulation, Connection
+from pathsim import Simulation, Connection, Subsystem, Interface
 from pathsim.blocks import (
-    Constant, Adder, Amplifier, Integrator, StateSpace, Scope, Comparator
+    Constant, Adder, Amplifier, Integrator, StateSpace, Scope, Comparator,
+    Function
     )
 from pathsim.exceptions import LinearizationError
 
@@ -537,6 +540,136 @@ class TestSubsystemToStateSpace(unittest.TestCase):
         self.assertTrue(np.allclose(B, [[1.0]]))
         self.assertTrue(np.allclose(C, [[3.0]]))
         self.assertTrue(np.allclose(D, [[0.0]]))
+
+
+class TestLoopGains(unittest.TestCase):
+    """
+    Test the linearized loop gains of the algebraic cycles, the spectral
+    radius of one sweep of the loop solver over the loop-closing connections
+    """
+
+    def _feedback(self, block):
+        """'Constant -> Adder -> block -> Adder' with a scope downstream"""
+        src, add, sco = Constant(1.25), Adder(), Scope()
+        Sim = Simulation(
+            blocks=[src, add, block, sco],
+            connections=[
+                Connection(src, add[0]),
+                Connection(add, block, sco),
+                Connection(block, add[1])
+                ],
+            log=False
+            )
+        return Sim, add
+
+
+    def test_single_loop_gain_is_the_loop_product(self):
+        """a single loop maps the cut value through its gain"""
+
+        for k in [0.5, -2.0, 3.0]:
+            Sim, add = self._feedback(Amplifier(k))
+            gains = Sim.loop_gains()
+
+            self.assertEqual(len(gains), 1)
+            self.assertTrue(np.allclose(gains[0].jacobian, [[k]]))
+            self.assertAlmostEqual(gains[0].gain, abs(k))
+
+            #the cycle holds the loop blocks only, not the scope downstream
+            self.assertEqual(set(gains[0].blocks), {add, Sim.blocks[2]})
+            self.assertEqual(
+                gains[0].connections, Sim.graph.loop_closing_connections()
+                )
+
+
+    def test_warns_at_and_above_one_only(self):
+        """the logger warns for a cycle that does not contract"""
+
+        for k, warns in [(0.99, False), (1.0, True), (-1.5, True)]:
+            Sim, _ = self._feedback(Amplifier(k))
+            with mock.patch.object(Sim.logger, "warning") as warning:
+                Sim.loop_gains()
+            self.assertEqual(warning.called, warns)
+
+
+    def test_loops_sharing_blocks_form_one_cycle(self):
+        """two loops through one adder are iterated together, their gains add"""
+
+        src, add, a1, a2 = Constant(1.0), Adder(), Amplifier(0.3), Amplifier(0.4)
+        Sim = Simulation(
+            blocks=[src, add, a1, a2],
+            connections=[
+                Connection(src, add[0]),
+                Connection(add, a1, a2),
+                Connection(a1, add[1]),
+                Connection(a2, add[2])
+                ],
+            log=False
+            )
+
+        gains = Sim.loop_gains()
+
+        self.assertEqual(len(gains), 1)
+        self.assertAlmostEqual(gains[0].gain, 0.7)
+
+
+    def test_nonlinear_loop_in_operating_point(self):
+        """y = 1.25 + f(y) with f(u) = -0.25 u^2 has the fixed point y = 1,
+        where the loop gain is |f'(1)| = 0.5, at the build point u = 0 it is 0"""
+
+        Sim, add = self._feedback(Function(lambda u: -0.25*u**2))
+
+        self.assertAlmostEqual(Sim.loop_gains()[0].gain, 0.0)
+
+        #operating point from the loop solve
+        Sim.reset()
+        self.assertAlmostEqual(add.outputs[0], 1.0, 8)
+
+        #pure query, the operating point is unchanged
+        before = [blk.outputs.to_array().copy() for blk in Sim.blocks]
+        gain = Sim.loop_gains()[0].gain
+        after = [blk.outputs.to_array() for blk in Sim.blocks]
+
+        self.assertAlmostEqual(gain, 0.5, 8)
+        for b, a in zip(before, after):
+            self.assertTrue(np.array_equal(b, a))
+
+
+    def test_non_linearizable_block_has_no_gain(self):
+        """a cycle through a block without linear model reports why"""
+
+        Sim, _ = self._feedback(Comparator())
+        gains = Sim.loop_gains()
+
+        self.assertIsNone(gains[0].gain)
+        self.assertIsNone(gains[0].jacobian)
+        self.assertIn("Comparator", gains[0].error)
+
+
+    def test_cycle_inside_subsystem(self):
+        """cycles inside subsystems are reported by the simulation"""
+
+        itf, add, amp = Interface(), Adder(), Amplifier(-2.0)
+        sub = Subsystem(
+            blocks=[itf, add, amp],
+            connections=[
+                Connection(itf, add[0]),
+                Connection(add, amp, itf),
+                Connection(amp, add[1])
+                ]
+            )
+        src = Constant(1.0)
+        Sim = Simulation(
+            blocks=[src, sub],
+            connections=[Connection(src, sub)],
+            log=False
+            )
+
+        gains = Sim.loop_gains()
+
+        self.assertEqual(len(gains), 1)
+        self.assertEqual(set(gains[0].blocks), {add, amp})
+        self.assertAlmostEqual(gains[0].gain, 2.0)
+
 
 
 # RUN TESTS LOCALLY ====================================================================
