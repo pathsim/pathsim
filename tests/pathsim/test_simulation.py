@@ -26,6 +26,7 @@ from pathsim.blocks import (
     Adder,
     Function,
     Constant,
+    ODE,
     )
 
 from pathsim._constants import (
@@ -33,7 +34,9 @@ from pathsim._constants import (
     SIM_TIMESTEP_MIN,
     SIM_TIMESTEP_MAX,
     SIM_TOLERANCE_FPI,
-    SIM_ITERATIONS_MAX
+    SIM_TOLERANCE_FPI_REL,
+    SIM_ITERATIONS_MAX,
+    SOL_TOLERANCE_LTE_ABS
     )
 
 from pathsim.blocks import Source, Relay
@@ -41,7 +44,7 @@ from pathsim.events.schedule import Schedule
 from pathsim.events._event import Event
 from pathsim.exceptions import StopSimulation
 from pathsim.blocks import WhiteNoise, Spectrum
-from pathsim.solvers import EUF, RK4, BDF2, BDF3, GEAR32
+from pathsim.solvers import EUF, RK4, BDF2, BDF3, GEAR32, GEAR52A, ESDIRK43
 
 
 # TESTS ================================================================================
@@ -136,7 +139,7 @@ class TestSimulation(unittest.TestCase):
         self.assertEqual(Sim.dt_min, SIM_TIMESTEP_MIN)
         self.assertEqual(Sim.dt_max, SIM_TIMESTEP_MAX)
         self.assertEqual(str(Sim.Solver()), "SSPRK22")
-        self.assertEqual(Sim.tolerance_fpi, SIM_TOLERANCE_FPI)
+        self.assertEqual(Sim.solver_kwargs["tolerance_fpi"], SIM_TOLERANCE_FPI)
         self.assertEqual(Sim.iterations_max, SIM_ITERATIONS_MAX)
         self.assertFalse(Sim.log)
 
@@ -165,8 +168,10 @@ class TestSimulation(unittest.TestCase):
         self.assertEqual(Sim.dt, 0.02)
         self.assertEqual(Sim.dt_min, 0.001)
         self.assertEqual(Sim.dt_max, 0.1)
-        self.assertEqual(Sim.tolerance_fpi, 1e-9)
-        self.assertEqual(Sim.solver_kwargs, {"tolerance_lte_rel":1e-4, "tolerance_lte_abs":1e-6})
+        self.assertEqual(Sim.solver_kwargs, {
+            "tolerance_fpi":1e-9, "tolerance_fpi_rel":SIM_TOLERANCE_FPI_REL,
+            "tolerance_lte_rel":1e-4, "tolerance_lte_abs":1e-6
+            })
         self.assertEqual(Sim.iterations_max, 100)
 
         #test specific initialization with connection override
@@ -1513,6 +1518,33 @@ class TestSimulationStageReuse(unittest.TestCase):
         _, (x,) = sco.read()
         #with zero gain the integrator holds from the first step of the second run
         self.assertEqual(x[-1], x[-5])
+
+
+class TestSimulationScaleInvariance(unittest.TestCase):
+    """The implicit solves converge relative to the states, so a model
+    gives the same result at any scale of its states when the absolute
+    tolerances are scaled with it"""
+
+    def _run(self, Solver, scale, **kwargs):
+        #dx/dt = -x^2 / s with x(0) = s, exact x(10) / s = 1 / 11
+        ode = ODE(lambda x, u, t: -x**2 / scale, initial_value=scale)
+        sim = Simulation([ode], [], Solver=Solver, log=False, **kwargs)
+        stats = sim.run(10)
+        return ode.engine.get()[0] / scale, stats["total_steps"]
+
+    def test_implicit_solve_scale_invariant(self):
+        for Solver in [ESDIRK43, GEAR52A]:
+            with self.subTest(Solver.__name__):
+                x_ref, steps_ref = self._run(Solver, 1.0)
+                for scale in [1e-8, 1e6, 1e10]:
+                    #the absolute tolerances scale with the states, the relative ones stay
+                    x, steps = self._run(
+                        Solver, scale, 
+                        tolerance_lte_abs=SOL_TOLERANCE_LTE_ABS * scale, 
+                        tolerance_fpi=SIM_TOLERANCE_FPI * scale
+                        )
+                    self.assertAlmostEqual(x, x_ref, places=9)
+                    self.assertEqual(steps, steps_ref)
 
 
 # RUN TESTS LOCALLY ====================================================================

@@ -15,7 +15,8 @@ TOLERANCE = 1e-16
 SIM_TIMESTEP = 0.01         # transient simulation timestep (initial) 
 SIM_TIMESTEP_MIN = 1e-16    # min allowed transient timestep
 SIM_TIMESTEP_MAX =  None    # max allowed transient timestep
-SIM_TOLERANCE_FPI = 1e-10   # tolerance for optimizer / alg. loop solver
+SIM_TOLERANCE_FPI = 1e-10       # absolute tolerance for optimizer / alg. loop solver
+SIM_TOLERANCE_FPI_REL = 1e-10   # relative tolerance for optimizer / alg. loop solver
 SIM_ITERATIONS_MAX = 200    # max number of optimizer / alg. loop solver iterations
 
 
@@ -23,7 +24,8 @@ SIM_ITERATIONS_MAX = 200    # max number of optimizer / alg. loop solver iterati
 
 SOL_TOLERANCE_LTE_ABS = 1e-8   # absolute local truncation error (adaptive solvers)
 SOL_TOLERANCE_LTE_REL = 1e-4   # relative local truncation error (adaptive solvers)
-SOL_TOLERANCE_FPI = 1e-9       # tolerance for optimizer convergence (implicit solvers)
+SOL_TOLERANCE_FPI = 1e-9       # absolute tolerance for optimizer convergence (implicit solvers)
+SOL_TOLERANCE_FPI_REL = 1e-9   # relative tolerance for optimizer convergence (implicit solvers)
 SOL_ITERATIONS_MAX = 200       # max number of optimizer iterations (for standalone implicit solvers)
 SOL_SCALE_MIN = 0.1            # min allowed timestep rescale factor (adaptive solvers)
 SOL_SCALE_MAX = 10             # max allowed timestep rescale factor (adaptive solvers)

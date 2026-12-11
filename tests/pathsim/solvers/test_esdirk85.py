@@ -99,7 +99,7 @@ class TestESDIRK85(unittest.TestCase):
 
             with self.subTest(problem.name):
 
-                solver = ESDIRK85(problem.x0)
+                solver = ESDIRK85(problem.x0, tolerance_fpi=1e-12, tolerance_fpi_rel=1e-12)
                 
                 errors = []
 
@@ -115,7 +115,6 @@ class TestESDIRK85(unittest.TestCase):
                         time_end=problem.t_span[1], 
                         dt=dt, 
                         adaptive=False,
-                        tolerance_fpi=1e-12,
                         max_iterations=1000
                         )
 
@@ -149,7 +148,7 @@ class TestESDIRK85(unittest.TestCase):
 
             with self.subTest(problem.name):
 
-                solver = ESDIRK85(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5)
+                solver = ESDIRK85(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5, tolerance_fpi=1e-8)
 
                 duration = problem.t_span[1] - problem.t_span[0]
                 
@@ -160,8 +159,7 @@ class TestESDIRK85(unittest.TestCase):
                     time_end=problem.t_span[1], 
                     dt=duration/100, 
                     dt_max=duration,
-                    adaptive=True,
-                    tolerance_fpi=1e-8
+                    adaptive=True
                     )
 
                 analytical_solution = problem.solution(time)

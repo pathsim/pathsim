@@ -54,7 +54,22 @@ class TestAnderson(unittest.TestCase):
         x, g = 1.0, 2.0
         result, residual = aa.step(x, g)
         self.assertEqual(result, g)
-        self.assertEqual(residual, abs(g - x))
+        self.assertEqual(residual, aa.error(x, g - x))
+
+    def test_error_relative_to_tolerance(self):
+        #every component of the residual is measured against tolerance_abs + tolerance_rel * |x|
+        aa = Anderson(tolerance_abs=1e-10, tolerance_rel=1e-6)
+        x = np.array([1e8, 1e-8, 0.0])
+        res = np.array([50.0, 1e-10, 1e-11])
+        self.assertAlmostEqual(aa.error(x, res), 1e-10 / (1e-10 + 1e-14))
+
+    def test_solve_large_states(self):
+        #x = cos(x) at the scale s, the absolute tolerance alone is below the
+        #floating point resolution of the large states
+        for s in [1.0, 1e6, 1e8, 1e10]:
+            aa = Anderson(m=5, tolerance_abs=1e-10, tolerance_rel=1e-10)
+            x, res, _ = aa.solve(lambda x: s * np.cos(x / s) - x, np.array([0.0]), iterations_max=200)
+            self.assertAlmostEqual(x[0] / s, 0.7390851332151607, places=8)
 
     def test_step_vector(self):
         aa = Anderson(2)
@@ -62,15 +77,15 @@ class TestAnderson(unittest.TestCase):
         g = np.array([2.0, 3.0])
         result, residual = aa.step(x, g)
         np.testing.assert_array_equal(result, g)
-        self.assertAlmostEqual(residual, np.linalg.norm(g - x))
+        self.assertAlmostEqual(residual, aa.error(x, g - x))
 
     def test_solve_converge_scalar(self):
         # Solve x = cos(x) using solve method
         def func_scalar(x):
             return np.cos(x) - x  # f(x)=0 => x=cos(x)
-        aa = Anderson(m=5)
+        aa = Anderson(m=5, tolerance_abs=1e-10, tolerance_rel=0.0)
         x0 = np.array([0.0])
-        x_sol, res, iters = aa.solve(func_scalar, x0, iterations_max=200, tolerance=1e-10)
+        x_sol, res, iters = aa.solve(func_scalar, x0, iterations_max=200)
         self.assertAlmostEqual(x_sol[0], 0.7390851332151607, places=7)
 
     def test_solve_converge_vector(self):
@@ -78,9 +93,9 @@ class TestAnderson(unittest.TestCase):
         def func_vec(x):
             norm = np.linalg.norm(x)
             return x / norm - x
-        aa = Anderson(m=5)
+        aa = Anderson(m=5, tolerance_abs=1e-10, tolerance_rel=0.0)
         x0 = np.array([1.0, 1.0])
-        x_sol, res, iters = aa.solve(func_vec, x0, iterations_max=200, tolerance=1e-10)
+        x_sol, res, iters = aa.solve(func_vec, x0, iterations_max=200)
         # Check unit circle solution
         self.assertAlmostEqual(np.linalg.norm(x_sol), 1.0, places=7)
 
@@ -103,13 +118,13 @@ class TestAnderson(unittest.TestCase):
         #the residual must be able to leave the span of the first step
         A = np.array([[0.5, 0.2], [-0.1, 0.3]])
         b = np.array([1.0, 2.0])
-        aa = Anderson(m=4)
+        aa = Anderson(m=4, tolerance_abs=1e-12, tolerance_rel=0.0)
         x, res, _ = aa.solve(
             lambda x: A @ x + b - x,
-            np.zeros(2), iterations_max=20, tolerance=1e-12
+            np.zeros(2), iterations_max=20
             )
         np.testing.assert_allclose(x, np.linalg.solve(np.eye(2) - A, b), atol=1e-12)
-        self.assertLess(res, 1e-12)
+        self.assertLessEqual(res, 1.0)
 
 
 class TestNewtonAnderson(unittest.TestCase):
@@ -132,7 +147,7 @@ class TestNewtonAnderson(unittest.TestCase):
         result, residual = naa.step(x, g)
         # same behavior as Anderson if no jac
         np.testing.assert_array_equal(result, g)
-        self.assertAlmostEqual(residual, np.linalg.norm(g - x))
+        self.assertAlmostEqual(residual, naa.error(x, g - x))
 
     def test_step_with_jacobian_scalar(self):
         # Solve a scalar equation quickly:
@@ -171,13 +186,13 @@ class TestNewtonAnderson(unittest.TestCase):
 
     def test_solve_scalar_equation(self):
         # Solve x = cos(x)
-        naa = NewtonAnderson(m=5)
+        naa = NewtonAnderson(m=5, tolerance_abs=1e-10, tolerance_rel=0.0)
         def func_scalar(x):
             return np.cos(x) - x
         def jac_scalar(x):
             return -np.sin(x) - 1.0  # derivative of (cos(x)-x)
         x0 = np.array([0.0])
-        x_sol, res, iters = naa.solve(func_scalar, x0, jac=jac_scalar, iterations_max=200, tolerance=1e-10)
+        x_sol, res, iters = naa.solve(func_scalar, x0, jac=jac_scalar, iterations_max=200)
         self.assertAlmostEqual(x_sol[0], 0.7390851332151607, places=7)
 
     def test_newton_lu_matches_direct_solve(self):

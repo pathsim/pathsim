@@ -216,7 +216,7 @@ class TestGEAR21(unittest.TestCase):
 
             with self.subTest(problem.name):
 
-                solver = GEAR21(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5)
+                solver = GEAR21(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5, tolerance_fpi=1e-8)
 
                 duration = problem.t_span[1] - problem.t_span[0]
                 
@@ -226,8 +226,7 @@ class TestGEAR21(unittest.TestCase):
                     time_start=problem.t_span[0], 
                     time_end=problem.t_span[1], 
                     dt_max=duration,
-                    adaptive=True,
-                    tolerance_fpi=1e-8
+                    adaptive=True
                     )
 
                 analytical_solution = problem.solution(time)
@@ -342,7 +341,7 @@ class TestGEAR32(unittest.TestCase):
 
             with self.subTest(problem.name):
 
-                solver = GEAR32(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5)
+                solver = GEAR32(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5, tolerance_fpi=1e-8)
 
                 duration = problem.t_span[1] - problem.t_span[0]
                 
@@ -352,8 +351,7 @@ class TestGEAR32(unittest.TestCase):
                     time_start=problem.t_span[0], 
                     time_end=problem.t_span[1], 
                     dt_max=duration,
-                    adaptive=True,
-                    tolerance_fpi=1e-8
+                    adaptive=True
                     )
 
                 analytical_solution = problem.solution(time)
@@ -468,7 +466,7 @@ class TestGEAR43(unittest.TestCase):
 
             with self.subTest(problem.name):
 
-                solver = GEAR43(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5)
+                solver = GEAR43(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5, tolerance_fpi=1e-8)
 
                 duration = problem.t_span[1] - problem.t_span[0]
                 
@@ -478,8 +476,7 @@ class TestGEAR43(unittest.TestCase):
                     time_start=problem.t_span[0], 
                     time_end=problem.t_span[1], 
                     dt_max=duration,
-                    adaptive=True,
-                    tolerance_fpi=1e-8
+                    adaptive=True
                     )
 
                 analytical_solution = problem.solution(time)
@@ -593,7 +590,7 @@ class TestGEAR54(unittest.TestCase):
 
             with self.subTest(problem.name):
 
-                solver = GEAR54(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5)
+                solver = GEAR54(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5, tolerance_fpi=1e-8)
 
                 duration = problem.t_span[1] - problem.t_span[0]
                 
@@ -603,8 +600,7 @@ class TestGEAR54(unittest.TestCase):
                     time_start=problem.t_span[0], 
                     time_end=problem.t_span[1], 
                     dt_max=duration,
-                    adaptive=True,
-                    tolerance_fpi=1e-8
+                    adaptive=True
                     )
 
                 analytical_solution = problem.solution(time)
@@ -701,7 +697,7 @@ class TestGEAR52A(unittest.TestCase):
 
             with self.subTest(problem.name):
 
-                solver = GEAR52A(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5)
+                solver = GEAR52A(problem.x0, tolerance_lte_rel=0, tolerance_lte_abs=1e-5, tolerance_fpi=1e-8)
 
                 duration = problem.t_span[1] - problem.t_span[0]
                 
@@ -711,8 +707,7 @@ class TestGEAR52A(unittest.TestCase):
                     time_start=problem.t_span[0], 
                     time_end=problem.t_span[1], 
                     dt_max=duration,
-                    adaptive=True,
-                    tolerance_fpi=1e-8
+                    adaptive=True
                     )
 
                 analytical_solution = problem.solution(time)

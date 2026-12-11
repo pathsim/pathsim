@@ -25,6 +25,7 @@ from .._constants import (
     OPT_RESTART,
     OPT_HISTORY,
     SOL_TOLERANCE_FPI,
+    SOL_TOLERANCE_FPI_REL,
     SOL_ITERATIONS_MAX
     )
 
@@ -174,6 +175,17 @@ class Anderson:
         buffer depth (number of stored iterates)
     restart : bool
         if True, clear the buffer once it reaches depth ``m``
+    tolerance_abs : float
+        absolute tolerance on the fixed-point residual
+    tolerance_rel : float
+        tolerance on the fixed-point residual relative to the iterate
+
+    Note
+    ----
+    The residual :math:`r = g(x) - x` is returned relative to its tolerance,
+    :math:`\\max_i |r_i| / (\\epsilon_{abs} + \\epsilon_{rel} |x_i|)`, in the
+    same form as the step size control of the adaptive solvers. The
+    iteration has converged when this error is at most 1.
 
     References
     ----------
@@ -185,10 +197,15 @@ class Anderson:
            49(4), 1715--1735. :doi:`10.1137/10078356X`
     """
 
-    def __init__(self, m=OPT_HISTORY, restart=OPT_RESTART):
+    def __init__(self, m=OPT_HISTORY, restart=OPT_RESTART,
+                 tolerance_abs=SOL_TOLERANCE_FPI, tolerance_rel=SOL_TOLERANCE_FPI_REL):
 
         #length of buffer for next estimate
         self.m = m
+
+        #tolerances on the fixed-point residual
+        self.tolerance_abs = tolerance_abs
+        self.tolerance_rel = tolerance_rel
 
         #restart after buffer length is reached?
         self.restart = restart
@@ -210,9 +227,29 @@ class Anderson:
         return len(self.dx_buffer[0]) if self.dx_buffer else 0
 
 
-    def solve(self, func, x0, iterations_max=100, tolerance=1e-6):
+    def error(self, x, res):
+        """Residual 'res' at the iterate 'x' relative to its tolerance,
+        converged at 1 or less.
+
+        Parameters
+        ----------
+        x : array
+            iterate
+        res : array
+            fixed-point residual at 'x'
+
+        Returns
+        -------
+        err : float
+            largest residual relative to its tolerance
+        """
+        scale = self.tolerance_abs + self.tolerance_rel * np.abs(x)
+        return float(np.max(np.abs(res) / scale))
+
+
+    def solve(self, func, x0, iterations_max=100):
         """Solve the function 'func' with initial 
-        value 'x0' up to a certain tolerance.
+        value 'x0' up to the tolerances of the accelerator.
 
         Note
         ----
@@ -227,15 +264,13 @@ class Anderson:
             starting value for solution
         iterations_max : int
             maximum number of solver iterations
-        tolerance : float
-            convergence condition
 
         Returns
         -------
         x : numeric
             solution
         res : float
-            residual
+            residual relative to its tolerance
         i : int
             iteration count
         """
@@ -243,7 +278,7 @@ class Anderson:
         _x = x0.copy()
         for i in range(iterations_max):
             _x, _res = self.step(_x, func(_x)+_x)
-            if _res < tolerance:
+            if _res <= 1.0:
                 return _x, _res, i
 
         raise RuntimeError(f"did not converge in {iterations_max} steps")
@@ -282,7 +317,7 @@ class Anderson:
         x : float, array
             new solution
         res : float
-            residual norm, fixed point error
+            fixed-point residual relative to its tolerance, see 'error'
         """
 
         #make numeric if value
@@ -294,7 +329,7 @@ class Anderson:
         
         #fallback to regular fpi if 'm == 0'
         if self.m == 0:
-            return _g, np.linalg.norm(_res)
+            return _g, self.error(_x, _res)
     
         #if no buffer, regular fixed-point update
         if self.x_prev is None:
@@ -303,7 +338,7 @@ class Anderson:
             self.x_prev = _x
             self.r_prev = _res
 
-            return _g, np.linalg.norm(_res)
+            return _g, self.error(_x, _res)
 
         #append to difference buffer
         self.dx_buffer.append(_x - self.x_prev)
@@ -316,7 +351,7 @@ class Anderson:
         #if buffer size 'm' reached, restart
         if self.restart and len(self.dx_buffer) >= self.m:
             self.reset()
-            return _g, np.linalg.norm(_res)
+            return _g, self.error(_x, _res)
 
         #get difference matrices 
         dX = np.vstack(self.dx_buffer)
@@ -334,16 +369,16 @@ class Anderson:
 
             #catch division by zero
             if dR2 <= TOLERANCE:
-                return _g, abs(_res[0])
+                return _g, self.error(_x, _res)
 
             #new solution and residual
-            return _x - _res[0] * np.dot(dR_flat, dX_flat) / dR2, abs(_res[0])
+            return _x - _res[0] * np.dot(dR_flat, dX_flat) / dR2, self.error(_x, _res)
 
         #compute coefficients from least squares problem
         C, *_ = np.linalg.lstsq(dR.T, _res, rcond=None)
 
         #mix the iterates and the residual directions outside the history
-        return _x - C @ dX + beta * (_res - C @ dR), np.linalg.norm(_res)
+        return _x - C @ dX + beta * (_res - C @ dR), self.error(_x, _res)
 
 
 
@@ -384,8 +419,9 @@ class NewtonAnderson(Anderson):
            49(4), 1715--1735. :doi:`10.1137/10078356X`
     """
 
-    def __init__(self, m=OPT_HISTORY, restart=OPT_RESTART):
-        super().__init__(m, restart)
+    def __init__(self, m=OPT_HISTORY, restart=OPT_RESTART,
+                 tolerance_abs=SOL_TOLERANCE_FPI, tolerance_rel=SOL_TOLERANCE_FPI_REL):
+        super().__init__(m, restart, tolerance_abs, tolerance_rel)
 
         #cached LU factorization of the Newton matrix and the matrix it
         #factorizes, reused across iterations / stages while it is unchanged
@@ -400,9 +436,9 @@ class NewtonAnderson(Anderson):
         self._A = None
 
 
-    def solve(self, func, x0, jac=None, iterations_max=100, tolerance=1e-6):
+    def solve(self, func, x0, jac=None, iterations_max=100):
         """Solve the function 'func' with initial value 
-        'x0' up to a certain tolerance.
+        'x0' up to the tolerances of the accelerator.
 
         Parameters
         ----------
@@ -414,8 +450,6 @@ class NewtonAnderson(Anderson):
             jacobian of 'func'
         iterations_max : int
             maximum number of solver iterations
-        tolerance : float
-            convergence condition
 
         Note
         ----
@@ -427,7 +461,7 @@ class NewtonAnderson(Anderson):
         x : numeric
             solution
         res : float
-            residual
+            residual relative to its tolerance
         i : int
             iteration count
         """
@@ -435,7 +469,7 @@ class NewtonAnderson(Anderson):
         _x = x0.copy()
         for i in range(iterations_max):
             _x, _res = self.step(_x, func(_x)+_x, None if jac is None else jac(_x))
-            if _res < tolerance:
+            if _res <= 1.0:
                 return _x, _res, i
 
         raise RuntimeError(f"did not converge in {iterations_max} steps")
@@ -459,7 +493,7 @@ class NewtonAnderson(Anderson):
         x : float, array
             new solution
         res : float
-            residual norm
+            fixed-point residual relative to its tolerance, see 'error'
         """
 
         #preprocess formats
@@ -471,7 +505,7 @@ class NewtonAnderson(Anderson):
 
         #matrix-free jacobian that solves its own newton system
         if isinstance(jac, NewtonOperator):
-            return _x - jac.newton_solve(_res), np.linalg.norm(_res)
+            return _x - jac.newton_solve(_res), self.error(_x, _res)
 
         #sparse jacobian, sparse newton matrix with cached sparse factorization
         if sp.issparse(jac):
@@ -502,7 +536,7 @@ class NewtonAnderson(Anderson):
             _ok = np.abs(_den) > np.finfo(float).eps
             _dx = np.where(_ok, _res / np.where(_ok, _den, 1.0), 0.0)
 
-            return _x - _dx, np.linalg.norm(_res)
+            return _x - _dx, self.error(_x, _res)
 
         #vectorial values (newton raphson), Newton matrix 'jac - I'
         _A = _jac - np.eye(len(_res))
@@ -516,9 +550,9 @@ class NewtonAnderson(Anderson):
         #singular Newton matrix -> pseudo-inverse where Newton is defined,
         #plain fixed-point where it is not
         if self._lu is None:
-            return _x - _singular_step(_A, _res), np.linalg.norm(_res)
+            return _x - _singular_step(_A, _res), self.error(_x, _res)
 
-        return _x - lu_solve(self._lu, _res), np.linalg.norm(_res)
+        return _x - lu_solve(self._lu, _res), self.error(_x, _res)
 
 
     def _newton_sparse(self, _x, _res, jac):
@@ -540,7 +574,7 @@ class NewtonAnderson(Anderson):
         x : np.ndarray
             new solution
         res : float
-            residual norm
+            fixed-point residual relative to its tolerance, see 'error'
         """
         _A = sp.csc_matrix(jac) - sp.identity(len(_res), format="csc")
 
@@ -551,9 +585,9 @@ class NewtonAnderson(Anderson):
 
         #singular Newton matrix -> dense pseudo-inverse fallback (small systems only)
         if self._lu is None:
-            return _x - _singular_step(_A.toarray(), _res), np.linalg.norm(_res)
+            return _x - _singular_step(_A.toarray(), _res), self.error(_x, _res)
 
-        return _x - self._lu.solve(_res), np.linalg.norm(_res)
+        return _x - self._lu.solve(_res), self.error(_x, _res)
 
 
     def step(self, x, g, jac=None):
@@ -576,7 +610,7 @@ class NewtonAnderson(Anderson):
         x : float, array
             new solution
         res : float
-            residual norm
+            fixed-point residual relative to its tolerance, see 'error'
         """
 
         #newton step if jacobian available
