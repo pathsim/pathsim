@@ -9,6 +9,8 @@
 
 # IMPORTS ==============================================================================
 
+import os
+import tempfile
 import unittest
 import numpy as np
 
@@ -249,6 +251,147 @@ class TestDelayDiscrete(unittest.TestCase):
 
                         _, data = scope.read()
                         np.testing.assert_allclose(data[0], expected, atol=1e-12)
+
+
+class TestDelayInitialValue(unittest.TestCase):
+    """
+    Test the initial value of the 'Delay' block in both modes
+    """
+
+    def _simulate(self, y0, sampling_period, duration, tau=0.5, dt=0.01, checkpoint_at=None):
+        """Delay of a two channel ramp, returns the recorded delay output. With
+        'checkpoint_at', the run is saved at that time and continued in a newly
+        constructed simulation that loads the checkpoint."""
+
+        def build():
+            src1 = Source(lambda t: 1.0 + t)
+            src2 = Source(lambda t: -1.0 - 2.0 * t)
+            delay = Delay(tau=tau, sampling_period=sampling_period, initial_value=y0)
+            scope = Scope()
+            sim = Simulation(
+                [src1, src2, delay, scope],
+                [Connection(src1, delay[0]), Connection(src2, delay[1]),
+                 Connection(delay[0], scope[0]), Connection(delay[1], scope[1])],
+                dt=dt, log=False
+                )
+            return sim, scope
+
+        sim, scope = build()
+
+        if checkpoint_at is None:
+            sim.run(duration)
+            return scope.read()
+
+        sim.run(checkpoint_at)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "cp")
+            sim.save_checkpoint(path)
+            sim, scope = build()
+            sim.load_checkpoint(path)
+        sim.run(duration - checkpoint_at, reset=False)
+        return scope.read()
+
+
+    def test_default_is_zero(self):
+
+        for sampling_period in [None, 0.1]:
+            with self.subTest(sampling_period=sampling_period):
+                D = Delay(tau=10, sampling_period=sampling_period)
+                D.update(0.0)
+                self.assertEqual(D.outputs[0], 0.0)
+
+
+    def test_scalar(self):
+
+        y0 = 3.0
+
+        for sampling_period in [None, 0.1]:
+            with self.subTest(sampling_period=sampling_period):
+                D = Delay(tau=1.0, sampling_period=sampling_period, initial_value=y0)
+                src = Source(lambda t: 5.0)
+                scope = Scope()
+                sim = Simulation(
+                    [src, D, scope],
+                    [Connection(src, D), Connection(D, scope)],
+                    dt=0.01, log=False
+                    )
+                sim.run(2.0)
+
+                t, (y,) = scope.read()
+                np.testing.assert_array_equal(y[t < 0.95], y0)
+                np.testing.assert_array_equal(y[t > 1.05], 5.0)
+
+
+    def test_vector(self):
+
+        y0 = np.array([-1.0, 1.0])
+
+        for sampling_period in [None, 0.1]:
+            with self.subTest(sampling_period=sampling_period):
+                t, (y1, y2) = self._simulate(y0, sampling_period, duration=1.0)
+
+                #initial value before the delayed input arrives
+                mask = t < 0.45
+                np.testing.assert_array_equal(y1[mask], y0[0])
+                np.testing.assert_array_equal(y2[mask], y0[1])
+
+                #delayed input afterwards
+                mask = t > 0.55
+                self.assertTrue(np.all(y1[mask] >= 1.0))
+                self.assertTrue(np.all(y2[mask] <= -1.0))
+
+
+    def test_no_state(self):
+
+        #the initial value is an output, not a state of the block
+        for sampling_period in [None, 0.1]:
+            with self.subTest(sampling_period=sampling_period):
+                D = Delay(tau=1.0, sampling_period=sampling_period, initial_value=[1.0, 2.0])
+                sim = Simulation([D], log=False)
+                self.assertIsNone(D.engine)
+                self.assertEqual(sim.size[1], 0)
+
+
+    def test_reset(self):
+
+        y0 = np.array([4.0, -1.0])
+
+        for sampling_period in [None, 0.1]:
+            with self.subTest(sampling_period=sampling_period):
+                first = self._simulate(y0, sampling_period, duration=1.0)
+
+                D = Delay(tau=0.5, sampling_period=sampling_period, initial_value=y0)
+                D.inputs.update_from_array([7.0, 7.0])
+                for k in range(20):
+                    if sampling_period is not None:
+                        D.events[0].resolve(0.1 * k)
+                    D.sample(0.1 * k, 0.1)
+                D.reset()
+                D.update(0.6)
+                np.testing.assert_array_equal(D.outputs.to_array(), y0)
+
+                #a reset simulation reproduces the first run
+                np.testing.assert_array_equal(
+                    self._simulate(y0, sampling_period, duration=1.0)[1], first[1])
+
+
+    def test_checkpoint(self):
+
+        for y0 in [2.0, np.array([1.0, 3.0])]:
+            for sampling_period in [None, 0.1]:
+                with self.subTest(y0=y0, sampling_period=sampling_period):
+
+                    reference = self._simulate(y0, sampling_period, duration=1.0)
+
+                    #checkpoint before and after the delayed input arrives
+                    for checkpoint_at in [0.3, 0.7]:
+                        t, y = self._simulate(
+                            y0, sampling_period, duration=1.0, checkpoint_at=checkpoint_at)
+
+                        #continued run matches the uninterrupted run after the checkpoint
+                        n = len(t)
+                        np.testing.assert_allclose(t, reference[0][-n:])
+                        np.testing.assert_allclose(y, reference[1][:, -n:])
 
 
 # RUN TESTS LOCALLY ====================================================================

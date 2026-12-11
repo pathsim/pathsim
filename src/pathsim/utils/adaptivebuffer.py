@@ -28,7 +28,9 @@ class AdaptiveBuffer:
     ----------
     delay : float
         time delay in seconds
-    
+    initial_value : float, array
+        value of the buffer for lookup times before the first datapoint
+
     Attributes
     ----------
     buffer_t : deque
@@ -39,10 +41,11 @@ class AdaptiveBuffer:
         safety for buffer truncation
     """
 
-    def __init__(self, delay):
+    def __init__(self, delay, initial_value=0.0):
 
         #the buffer uses a double ended queue
         self.delay = delay
+        self.initial_value = initial_value
         self.buffer_t = deque()
         self.buffer_v = deque()
         
@@ -90,9 +93,9 @@ class AdaptiveBuffer:
             interpolated value
         """
 
-        #empty or time too small -> return zero
+        #empty or time too small -> return initial value
         if not self.buffer_t or t <= self.buffer_t[0]:
-            return 0.0
+            return self.initial_value
         
         #requested time too large -> return last value
         if t >= self.buffer_t[-1]:
@@ -120,7 +123,7 @@ class AdaptiveBuffer:
 
 
     def clear(self):
-        """clear the buffer, reset everything"""
+        """clear the buffer, lookups return the initial value again"""
         self.buffer_t.clear()
         self.buffer_v.clear()
 
