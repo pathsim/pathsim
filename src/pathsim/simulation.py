@@ -30,10 +30,10 @@ from ._constants import (
     LOG_ENABLE
     )
 
-from .optim.booster import ConnectionBooster
+from .optim.booster import ConnectionBooster, solve_loops
 from .optim.anderson import Anderson
 from .optim.linearization import assemble_statespace
-from .optim.convergence import loop_analysis, solve_analysis
+from .optim import convergence
 
 from .utils.graph import Graph
 from .utils.analysis import Timer
@@ -1004,6 +1004,85 @@ class Simulation:
             )
 
 
+    # convergence analysis --------------------------------------------------------
+
+    def loop_analysis(self, t=None):
+        """Linearized analysis of the algebraic loop solve for every algebraic
+        cycle of the system and of its subsystems, see 'optim.convergence'.
+
+        Every analysis has the iteration matrix of one sweep of the loop solver
+        over the values of the loop-closing connections of its cycle, its
+        spectral radius and the smallest distance of its eigenvalues from 1.
+        'ConvergenceAnalysis.gain' holds the loop gain at every loop-closing
+        connection, with this connection opened and all others closed.
+
+        This is what a loop solve that does not converge reports.
+
+        Note
+        ----
+        This is a pure query in the operating point of the last system
+        evaluation, after a loop solve that did not converge that is its last
+        iterate. The system is not evaluated, because that would run the loop
+        solve again.
+
+        Example
+        -------
+        Loop gain at every loop-closing connection:
+
+        .. code-block:: python
+
+            for analysis in Sim.loop_analysis():
+                for connection, gain in analysis.gain.items():
+                    print(connection, gain)
+
+        Parameters
+        ----------
+        t : float, None
+            evaluation time for the linearization, defaults to 'self.time'
+
+        Returns
+        -------
+        list[ConvergenceAnalysis]
+            one entry per algebraic cycle, the cycles of the system first and
+            then the ones inside of subsystems
+        """
+        _t = self.time if t is None else t
+        return convergence.loop_analysis(self.graph, _t)
+
+
+    def solve_analysis(self, t=None, dt=None):
+        """Linearized analysis of the implicit update equation of the dynamic
+        blocks with the current solver, see 'optim.convergence'.
+
+        The analysis has the iteration matrix of one sweep of the implicit solve
+        over the states of the dynamic blocks, its spectral radius, the smallest
+        distance of its eigenvalues from 1 and the condition number of the Newton
+        matrix of every block.
+
+        This is what an implicit solve that does not converge reports.
+
+        Note
+        ----
+        This is a pure query in the operating point of the last system
+        evaluation, the system is not evaluated.
+
+        Parameters
+        ----------
+        t : float, None
+            evaluation time for the linearization, defaults to 'self.time'
+        dt : float, None
+            timestep of the implicit update equation, defaults to 'self.dt'
+
+        Returns
+        -------
+        ConvergenceAnalysis
+            analysis of the implicit update equation
+        """
+        _t = self.time if t is None else t
+        _dt = self.dt if dt is None else dt
+        return convergence.solve_analysis(self.blocks, self.connections, _t, _dt)
+
+
     # event system helpers --------------------------------------------------------
 
     def _get_active_events(self):
@@ -1105,9 +1184,13 @@ class Simulation:
         If no algebraic loops are present in the system, convergence is 
         guaranteed after the first stage (evaluation of the DAG in '_dag'). 
 
-        Otherwise, accelerated fixed-point iterations ('_loops') are performed as a second 
-        stage on the DAGs (broken cycles) of blocks that are part of or tainted by upstream 
-        algebraic loops. 
+        Otherwise, accelerated fixed-point iterations ('solve_loops') are performed as a 
+        second stage on the DAGs (broken cycles) of blocks that are part of or tainted by 
+        upstream algebraic loops. 
+
+        If an algebraic loop of the system or of a subsystem does not converge, the
+        'ConvergenceError' gets the linearized analysis of all algebraic loops from
+        'loop_analysis' and goes into the diagnostics snapshot.
 
         Parameters
         ----------
@@ -1119,12 +1202,23 @@ class Simulation:
         if self._graph_dirty or self._structure_version != Block._structure_version:
             self._assemble_graph()
 
-        #evaluate DAG
-        self._dag(t)
+        try:
+            #evaluate DAG
+            self._dag(t)
 
-        #algebraic loops -> solve them
-        if self.graph.has_loops:
-            self._loops(t)
+            #algebraic loops -> solve them
+            if self.graph.has_loops:
+                solve_loops(
+                    self.graph, self.boosters, self._loop_tracker, t,
+                    self.tolerance_fpi, self.iterations_max
+                    )
+
+        except ConvergenceError as e:
+            #linearized analysis of the algebraic loops at the last iterate
+            e.analysis = self.loop_analysis(t)
+            self.logger.error(str(e))
+            self._snapshot(t, e.analysis)
+            raise
 
 
     def _dag(self, t):
@@ -1146,58 +1240,6 @@ class Simulation:
             #update connenctions at algebraic depth (data transfer)
             for connection in connections_dag:
                 if connection: connection.update()
-
-
-    def _loops(self, t):
-        """Perform the algebraic loop solve of the system using accelerated 
-        fixed-point iterations on the broken loop directed graph.
-        
-        Parameters
-        ----------
-        t : float
-            evaluation time for system function
-        """
-
-        #reset accelerators of loop closing connections
-        for con_booster in self.boosters:
-            con_booster.reset()
-
-        #perform solver iterations on algebraic loops
-        for iteration in range(1, self.iterations_max):
-            
-            #iterate DAG depths of broken loops
-            for _, blocks_loop, connections_loop in self.graph.loop():
-
-                #update blocks at algebraic depth
-                for block in blocks_loop:
-                    if block: block.update(t)
-
-                #update connenctions at algebraic depth (data transfer)
-                for connection in connections_loop:
-                    if connection: connection.update()
-
-            #step boosters of loop closing connections
-            self._loop_tracker.begin_iteration()
-            for con_booster in self.boosters:
-                self._loop_tracker.record(con_booster, con_booster.update())
-
-            #check convergence
-            if self._loop_tracker.converged(self.tolerance_fpi):
-                self._loop_tracker.iterations = iteration
-                return
-
-        #not converged -> error with per-connection details and the
-        #linearized analysis of the algebraic cycles
-        self._loop_tracker.iterations = self.iterations_max
-        details = self._loop_tracker.details(lambda b: str(b.connection))
-        analysis = loop_analysis(self.graph, t)
-        _msg = "algebraic loop not converged (iters: {}, err: {:.2e})\n{}\n\n{}".format(
-            self.iterations_max, self._loop_tracker.max_error, "\n".join(details),
-            "\n\n".join(a.summary() for a in analysis)
-            )
-        self.logger.error(_msg)
-        self._snapshot(t, analysis)
-        raise ConvergenceError(_msg, analysis)
 
 
     def _solve(self, t, dt):
@@ -1309,12 +1351,14 @@ class Simulation:
             #catch non convergence, with the linearized analysis of the solve
             if not success:
                 details = self._solve_tracker.details(lambda b: b.__class__.__name__)
-                analysis = solve_analysis(self.blocks, self.connections, self.time, self.dt)
-                _msg = "STEADYSTATE -> FAILED (evals: {}, iters: {}, runtime: {})\n{}\n\n{}".format(
-                    evals, iters, T, "\n".join(details), analysis.summary())
-                self.logger.error(_msg)
-                self._snapshot(self.time, [analysis])
-                raise ConvergenceError(_msg, [analysis])
+                error = ConvergenceError(
+                    "STEADYSTATE -> FAILED (evals: {}, iters: {}, runtime: {})\n{}".format(
+                        evals, iters, T, "\n".join(details)),
+                    [self.solve_analysis()]
+                    )
+                self.logger.error(str(error))
+                self._snapshot(self.time, error.analysis)
+                raise error
 
             #sample result
             self._sample(self.time, self.dt)
@@ -1945,18 +1989,14 @@ class Simulation:
                             #via self._solve_tracker for diagnostics, the
                             #analysis of the solve goes to the next snapshot
                             if self.diagnostics is not None:
-                                self._analysis.append(solve_analysis(
-                                    self.blocks, self.connections, time_stage, dt
-                                    ))
+                                self._analysis.append(self.solve_analysis(time_stage, dt))
                             self._revert(self.time)
                             return False, 0.0, 0.5, total_evals + 1, total_solver_its
                         else:
                             #fixed-step: user has no recovery path, log it
                             #with the linearized analysis of the solve
                             details = self._solve_tracker.details(lambda b: b.__class__.__name__)
-                            analysis = solve_analysis(
-                                self.blocks, self.connections, time_stage, dt
-                                )
+                            analysis = self.solve_analysis(time_stage, dt)
                             if self.diagnostics is not None:
                                 self._analysis.append(analysis)
                             self.logger.warning(

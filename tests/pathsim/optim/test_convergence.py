@@ -15,7 +15,6 @@ from pathsim.blocks import (
     Constant, Adder, Amplifier, Switch, StateSpace, PID, DynamicalSystem, Scope
     )
 from pathsim.solvers import EUB
-from pathsim.optim.convergence import loop_analysis, solve_analysis
 from pathsim.exceptions import ConvergenceError
 
 
@@ -37,10 +36,32 @@ def _feedback(block, **kwargs):
     return Sim, add
 
 
-def _coupled(dt, **kwargs):
+def _subsystem_feedback(block):
+    """'Interface -> Adder -> block -> Adder' inside a subsystem, fed by a constant"""
+    itf, add = Interface(), Adder()
+    sub = Subsystem(
+        blocks=[itf, add, block],
+        connections=[
+            Connection(itf, add[0]),
+            Connection(add, block, itf),
+            Connection(block, add[1])
+            ]
+        )
+    src = Constant(1.0)
+    Sim = Simulation(
+        blocks=[src, sub],
+        connections=[Connection(src, sub)],
+        log=False,
+        diagnostics=True
+        )
+    return Sim, add
+
+
+def _coupled(dt, ss1=None, **kwargs):
     """Two first order blocks 'x1' = -x1 + 10 x2' and 'x2' = -x2 - 10 x1',
     coupled through connections, with backward Euler"""
-    ss1 = StateSpace(A=-1.0, B=10.0, C=1.0, D=0.0, initial_value=1.0)
+    if ss1 is None:
+        ss1 = StateSpace(A=-1.0, B=10.0, C=1.0, D=0.0, initial_value=1.0)
     ss2 = StateSpace(A=-1.0, B=-10.0, C=1.0, D=0.0, initial_value=0.0)
     Sim = Simulation(
         blocks=[ss1, ss2],
@@ -67,12 +88,16 @@ class TestLoopAnalysis(unittest.TestCase):
         for k in [0.5, -2.0, 3.0]:
             amp = Amplifier(k)
             Sim, add = _feedback(amp)
-            analysis = loop_analysis(Sim.graph, 0.0)
+            analysis = Sim.loop_analysis()
 
             self.assertEqual(len(analysis), 1)
             self.assertTrue(np.allclose(analysis[0].jacobian, [[k]]))
             self.assertAlmostEqual(analysis[0].radius, abs(k))
             self.assertAlmostEqual(analysis[0].distance, abs(1.0 - k))
+
+            #the loop gain at the loop-closing connection, with its sign
+            (con,) = Sim.graph.loop_closing_connections()
+            self.assertTrue(np.allclose(analysis[0].gain[con], [k]))
 
             #the cycle holds the loop blocks only, not the scope downstream
             self.assertEqual(set(analysis[0].blocks), {add, amp})
@@ -96,10 +121,33 @@ class TestLoopAnalysis(unittest.TestCase):
             log=False
             )
 
-        analysis = loop_analysis(Sim.graph, 0.0)
+        analysis = Sim.loop_analysis()
 
         self.assertEqual(len(analysis), 1)
         self.assertAlmostEqual(analysis[0].radius, 0.7)
+
+
+    def test_singular_cycle_has_unity_gain_at_every_connection(self):
+        """with 'k1 + k2 = 1' the loop equations are singular, the loop gain is 1
+        at every loop-closing connection, wherever the loops are cut"""
+
+        src, add, a1, a2 = Constant(1.0), Adder(), Amplifier(0.3), Amplifier(0.7)
+        Sim = Simulation(
+            blocks=[src, add, a1, a2],
+            connections=[
+                Connection(src, add[0]),
+                Connection(add, a1, a2),
+                Connection(a1, add[1]),
+                Connection(a2, add[2])
+                ],
+            log=False
+            )
+
+        (analysis,) = Sim.loop_analysis()
+
+        self.assertEqual(set(analysis.gain), set(analysis.connections))
+        for gain in analysis.gain.values():
+            self.assertTrue(np.allclose(gain, 1.0))
 
 
     def test_unity_gain_raises_with_analysis(self):
@@ -155,23 +203,24 @@ class TestLoopAnalysis(unittest.TestCase):
 
 
     def test_cycle_inside_subsystem(self):
-        """the loop solver of a subsystem raises with the analysis of its cycle"""
+        """the cycles inside of subsystems are part of the analysis"""
 
-        itf, add, amp = Interface(), Adder(), Amplifier(1.0)
-        sub = Subsystem(
-            blocks=[itf, add, amp],
-            connections=[
-                Connection(itf, add[0]),
-                Connection(add, amp, itf),
-                Connection(amp, add[1])
-                ]
-            )
-        src = Constant(1.0)
-        Sim = Simulation(
-            blocks=[src, sub],
-            connections=[Connection(src, sub)],
-            log=False
-            )
+        amp = Amplifier(0.5)
+        Sim, add = _subsystem_feedback(amp)
+
+        (analysis,) = Sim.loop_analysis()
+        self.assertEqual(set(analysis.blocks), {add, amp})
+        self.assertAlmostEqual(analysis.radius, 0.5)
+        for gain in analysis.gain.values():
+            self.assertTrue(np.allclose(gain, 0.5))
+
+
+    def test_subsystem_failure_raises_with_analysis(self):
+        """a loop of a subsystem that does not converge raises with the analysis
+        of the simulation, which also goes into the diagnostics snapshot"""
+
+        amp = Amplifier(1.0)
+        Sim, add = _subsystem_feedback(amp)
 
         with self.assertRaises(ConvergenceError) as ctx:
             Sim.run(0.1)
@@ -180,6 +229,10 @@ class TestLoopAnalysis(unittest.TestCase):
         self.assertEqual(len(analysis), 1)
         self.assertEqual(set(analysis[0].blocks), {add, amp})
         self.assertAlmostEqual(analysis[0].distance, 0.0)
+        self.assertEqual(Sim.diagnostics.analysis, analysis)
+
+        #the message carries the summary of the analysis
+        self.assertIn(analysis[0].summary(), str(ctx.exception))
 
 
 class TestSolveAnalysis(unittest.TestCase):
@@ -196,7 +249,7 @@ class TestSolveAnalysis(unittest.TestCase):
             Sim, ss1, ss2 = _coupled(dt)
             Sim.timestep()
 
-            analysis = solve_analysis(Sim.blocks, Sim.connections, Sim.time, dt)
+            analysis = Sim.solve_analysis()
             radius = 10.0 * dt / (1.0 + dt)
 
             self.assertEqual(analysis.kind, "solve")
@@ -226,6 +279,28 @@ class TestSolveAnalysis(unittest.TestCase):
         self.assertGreater(len(analysis), 0)
         self.assertEqual(analysis[0].blocks, [ss1, ss2])
         self.assertAlmostEqual(analysis[0].radius, 5.0)
+
+
+    def test_malformed_jacobian_does_not_stop_the_run(self):
+        """a diagonal Jacobian as a vector is fine for the Newton step of the
+        engine, but not a linear model, the analysis records why"""
+
+        dyn = DynamicalSystem(
+            func_dyn=lambda x, u, t: -x + 10.0 * u,
+            func_alg=lambda x, u, t: x[0],
+            initial_value=np.ones(2),
+            jac_dyn=lambda x, u, t: -np.ones(2)
+            )
+        Sim, *_ = _coupled(1.0, ss1=dyn, diagnostics=True)
+        Sim.timestep()
+
+        self.assertAlmostEqual(Sim.time, 1.0)
+
+        analysis = Sim.diagnostics.analysis
+        self.assertGreater(len(analysis), 0)
+        self.assertIsNone(analysis[0].jacobian)
+        self.assertIsNone(analysis[0].radius)
+        self.assertIn("ValueError", analysis[0].error)
 
 
     def test_converging_solve_has_no_analysis(self):

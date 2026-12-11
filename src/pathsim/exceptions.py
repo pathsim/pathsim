@@ -84,25 +84,28 @@ class ConvergenceError(RuntimeError):
     does not converge, the algebraic loop solve or the steady state solve.
 
     It carries the linearized analysis of the iteration, which says which part
-    of the system does not converge and why, see 'optim.convergence'. It is a
-    'RuntimeError', so existing handlers keep working.
+    of the system does not converge and why, see 'optim.convergence'. The
+    simulation attaches it with 'Simulation.loop_analysis' or
+    'Simulation.solve_analysis'. It is a 'RuntimeError', so existing handlers
+    keep working.
 
     Parameters
     ----------
     message : str
-        message describing the failure, including the formatted analysis
+        message describing the failure
     analysis : list[ConvergenceAnalysis]
         analysis of the parts of the system that the iteration solves
 
     Attributes
     ----------
     analysis : list[ConvergenceAnalysis]
-        analysis of the parts of the system that the iteration solves
+        analysis of the parts of the system that the iteration solves, the
+        string of the exception is the message followed by their summaries
 
     Example
     -------
 
-    Find the algebraic cycle that does not contract:
+    Inspect the analysis of the iteration that did not converge:
 
     .. code-block:: python
 
@@ -112,9 +115,14 @@ class ConvergenceError(RuntimeError):
             Sim.run(10)
         except ConvergenceError as e:
             for a in e.analysis:
-                print(a.labels, a.radius, a.distance)
+                print(a.radius, a.distance, a.gain)
     """
 
     def __init__(self, message, analysis=None):
         super().__init__(message)
         self.analysis = [] if analysis is None else list(analysis)
+
+
+    def __str__(self):
+        """Message followed by the summaries of the analyses"""
+        return "\n\n".join([super().__str__(), *(a.summary() for a in self.analysis)])
