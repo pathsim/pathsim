@@ -16,10 +16,11 @@ from .connection import Connection
 
 from .blocks._block import Block
 
-from .optim.booster import ConnectionBooster
+from .optim.booster import ConnectionBooster, solve_loops
 from .optim.linearization import assemble_from_ports
 
 from .utils.graph import Graph
+from .utils.diagnostics import ConvergenceTracker
 from .utils.register import Register
 from .utils.portreference import PortReference
 from .utils.deprecation import deprecated
@@ -184,6 +185,9 @@ class Subsystem(Block):
 
         #internal algebraic loop solvers -> initialized later
         self.boosters = None
+
+        #convergence tracker for the internal algebraic loop solver
+        self._loop_tracker = ConvergenceTracker()
 
         #internal connecions
         self.connections = list(connections) if connections else []
@@ -863,7 +867,10 @@ class Subsystem(Block):
 
         #algebraic loops -> solve them
         if self.graph.has_loops:
-            self._loops(t)
+            solve_loops(
+                self.graph, self.boosters, self._loop_tracker, t,
+                self.tolerance_fpi, self.iterations_max
+                )
 
         
     def _dag(self, t):
@@ -890,52 +897,6 @@ class Subsystem(Block):
             for connection in connections_dag:
                 if connection: connection.update()
 
-
-    def _loops(self, t):
-        """Perform the algebraic loop solve of the subsystem using accelerated 
-        fixed-point iterations on the broken loop directed graph.
-        
-        Parameters
-        ----------
-        t : float
-            evaluation time for system function
-        """
-
-        #reset accelerators of loop closing connections
-        for con_booster in self.boosters:
-            con_booster.reset()
-
-        #perform solver iterations on algebraic loops
-        for iteration in range(1, self.iterations_max):
-            
-            #iterate DAG depths of broken loops
-            for depth, blocks_loop, connections_loop in self.graph.loop():
-
-                #update blocks at algebraic depth
-                for block in blocks_loop:
-                    if block: block.update(t)
-
-                #step accelerated connenctions at algebraic depth (data transfer)
-                for connection in connections_loop:
-                    if connection: connection.update()
-
-            #step boosters of loop closing connections
-            max_err = 0.0
-            for con_booster in self.boosters:
-                err = con_booster.update()
-                if err > max_err:
-                    max_err = err
-                       
-            #check convergence after first iteration
-            if max_err <= self.tolerance_fpi:
-                return
-
-        #not converged -> error
-        raise RuntimeError(
-            "algebraic loop in 'Subsystem' not converged (iters: {}, err: {})".format(
-                self.iterations_max, max_err)
-            )
-        
 
     # methods for blocks with integration engines -------------------------------------------
 

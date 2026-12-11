@@ -36,6 +36,26 @@ OPT_RESTART = False    # enable restart of anderson acceleration
 OPT_HISTORY = 4        # max history length for anderson acceleration
 
 
+# convergence analysis default constants -----------------------------------------
+
+CNV_RATE_WINDOW = 2 * OPT_HISTORY   # iterations of the observed contraction rate (two anderson histories)
+CNV_EIGENVALUES = 6                 # eigenvalues of largest magnitude from the arnoldi iteration (scipy default)
+
+# relative accuracy of these eigenvalues. A chain of 10000 identical blocks, whose
+# largest eigenvalues are 2e-7 apart, does not converge in 20000 restarts at 1e-8 and
+# takes 66k products (19 s) with a radius error of 3e-10 at 1e-6. A chain of 10000
+# blocks with random coefficients converges at every accuracy in less than 700 products.
+CNV_EIGENVALUE_TOL = 1e-6
+
+# restarts of the arnoldi iteration, about 14 products each. The random chain above
+# needs less than 100. A non-normal chain of 10000 unknowns (diagonal 0.5 + 0.4 r,
+# subdiagonal 0.4) does not converge in 1.4 million products (154 s), with this
+# limit it stops after 14000 products (1.6 s) with the eigenvalues converged until then
+CNV_EIGENVALUE_MAXITER = 1000
+
+CNV_SUMMARY_ENTRIES = 10   # largest entries per list in the summary of an analysis
+
+
 # event default constants --------------------------------------------------------
 
 EVT_TOLERANCE = 1e-4   # tolerance for event detection (zero-crossing, condition)

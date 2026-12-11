@@ -756,6 +756,35 @@ class ImplicitSolver(Solver):
         return 0.0
 
 
+    def fixed_point_coefficients(self, dt):
+        """Coefficients of the fixed-point map of the implicit update equation
+        in the current stage, which is affine in the state and in the right
+        hand side
+
+        .. math::
+
+            g(x) = a x + h f(x) + c
+
+
+        The optimizer receives the Jacobian of 'g', which is 'a I + h J' for the
+        Jacobian 'J' of the right hand side. The convergence analysis of the
+        implicit solve ('optim.convergence') builds on the same coefficients.
+
+        Parameters
+        ----------
+        dt : float
+            integration timestep
+
+        Returns
+        -------
+        a : float
+            coefficient of the state
+        h : float
+            coefficient of the right hand side
+        """
+        raise NotImplementedError
+
+
     # method for direct integration ----------------------------------------------------
 
     def integrate_singlestep(

@@ -10,7 +10,61 @@
 
 # IMPORTS ===============================================================================
 
+import numpy as np
+
+from collections import deque
 from dataclasses import dataclass, field
+
+from .._constants import CNV_RATE_WINDOW
+
+
+# HELPERS ===============================================================================
+
+def _slowest(rates):
+    """Object with the largest observed contraction rate.
+
+    Parameters
+    ----------
+    rates : dict
+        object -> float, observed contraction rates
+
+    Returns
+    -------
+    object or None
+        slowest object, None if no rate is known
+    """
+    known = {obj: rate for obj, rate in rates.items() if not np.isnan(rate)}
+    if not known:
+        return None
+    return max(known, key=known.get)
+
+
+def _residual_lines(errors, rates, label_fn):
+    """Lines with the residual and the observed contraction rate per object,
+    and the object with the slowest contraction.
+
+    Parameters
+    ----------
+    errors : dict
+        object -> float, residuals
+    rates : dict
+        object -> float, observed contraction rates
+    label_fn : callable
+        obj -> str, produces a human-readable label
+
+    Returns
+    -------
+    list[str]
+        formatted lines like "Integrator: 1.23e-04 (rate 0.981)"
+    """
+    lines = [
+        f"{label_fn(obj)}: {err:.2e} (rate {rates.get(obj, np.nan):.3f})"
+        for obj, err in errors.items()
+        ]
+    slowest = _slowest(rates)
+    if slowest is not None:
+        lines.append(f"slowest contraction: {label_fn(slowest)}")
+    return lines
 
 
 # CONVERGENCE TRACKER ===================================================================
@@ -21,34 +75,46 @@ class ConvergenceTracker:
     Used by the algebraic loop solver (keyed by ConnectionBooster) and
     the implicit ODE solver (keyed by Block).
 
+    The errors of the last 'CNV_RATE_WINDOW' iterations of a solve are kept,
+    so the observed contraction rate of every object is known when the solve
+    fails, without any extra evaluation.
+
     Attributes
     ----------
     errors : dict
         object -> float, per-object error from most recent iteration
+    history : deque[dict]
+        per-object errors of the previous iterations of the current solve,
+        at most 'CNV_RATE_WINDOW'
     max_error : float
         maximum error across all objects in current iteration
     iterations : int
         number of iterations taken
     """
 
-    __slots__ = ('errors', 'max_error', 'iterations')
+    __slots__ = ('errors', 'history', 'max_error', 'iterations')
 
     def __init__(self):
         self.errors = {}
+        self.history = deque(maxlen=CNV_RATE_WINDOW)
         self.max_error = 0.0
         self.iterations = 0
 
 
     def reset(self):
-        """Clear all state."""
-        self.errors.clear()
+        """Clear all state, called at the start of every solve."""
+        self.errors = {}
+        self.history.clear()
         self.max_error = 0.0
         self.iterations = 0
 
 
     def begin_iteration(self):
-        """Reset per-iteration state before sweeping objects."""
-        self.errors.clear()
+        """Move the errors of the previous iteration into the history and
+        reset the per-iteration state before sweeping objects."""
+        if self.errors:
+            self.history.append(self.errors)
+            self.errors = {}
         self.max_error = 0.0
 
 
@@ -64,8 +130,49 @@ class ConvergenceTracker:
         return self.max_error <= tolerance
 
 
+    def unconverged(self, tolerance):
+        """Objects whose error of the most recent iteration is not within
+        tolerance.
+
+        Parameters
+        ----------
+        tolerance : float
+            tolerance of the errors, as for 'converged'
+
+        Returns
+        -------
+        list
+            objects that did not converge
+        """
+        return [obj for obj, err in self.errors.items() if err > tolerance]
+
+
+    def rates(self):
+        """Observed contraction rate of every object, the geometric mean of the
+        ratio of successive errors over the iterations in the history.
+
+        It is a ratio of errors, so it does not depend on their scale. A rate
+        at or above 1 means that the error of the object does not decrease.
+
+        Returns
+        -------
+        dict
+            object -> float, 'nan' without an error in the history to compare
+        """
+        if not self.history:
+            return {obj: np.nan for obj in self.errors}
+
+        first, steps = self.history[0], len(self.history)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return {
+                obj: float((np.float64(err) / first.get(obj, np.nan)) ** (1.0 / steps))
+                for obj, err in self.errors.items()
+                }
+
+
     def details(self, label_fn):
-        """Format per-object error breakdown for error messages.
+        """Format per-object error breakdown with the observed contraction
+        rates for error messages.
 
         Parameters
         ----------
@@ -75,9 +182,10 @@ class ConvergenceTracker:
         Returns
         -------
         list[str]
-            formatted lines like "  Integrator: 1.23e-04"
+            formatted lines like "  Integrator: 1.23e-04 (rate 0.981)",
+            and the object with the slowest contraction
         """
-        return [f"  {label_fn(obj)}: {err:.2e}" for obj, err in self.errors.items()]
+        return [f"  {line}" for line in _residual_lines(self.errors, self.rates(), label_fn)]
 
 
 # STEP TRACKER ==========================================================================
@@ -142,8 +250,9 @@ class Diagnostics:
     """Per-timestep convergence diagnostics snapshot.
 
     Populated by the simulation engine after each successful timestep
-    from the three convergence trackers. Provides read-only accessors
-    for the worst offending block or connection.
+    from the three convergence trackers, and when a fixed-point iteration
+    fails with an error. Provides read-only accessors for the worst
+    offending block or connection.
 
     Attributes
     ----------
@@ -151,21 +260,33 @@ class Diagnostics:
         simulation time
     loop_residuals : dict
         per-booster algebraic loop residuals (booster -> residual)
+    loop_rates : dict
+        per-booster observed contraction rate of the algebraic loop solve
+        (booster -> rate), see 'ConvergenceTracker.rates'
     loop_iterations : int
         number of algebraic loop iterations taken
     solve_residuals : dict
         per-block implicit solver residuals (block -> residual)
+    solve_rates : dict
+        per-block observed contraction rate of the implicit solve
+        (block -> rate), see 'ConvergenceTracker.rates'
     solve_iterations : int
         number of implicit solver iterations taken
     step_errors : dict
         per-block adaptive step data (block -> (success, err_norm, scale))
+    analysis : list[ConvergenceAnalysis]
+        linearized analysis of the fixed-point iteration that failed with an
+        error, see 'optim.convergence'
     """
     time: float = 0.0
     loop_residuals: dict = field(default_factory=dict)
+    loop_rates: dict = field(default_factory=dict)
     loop_iterations: int = 0
     solve_residuals: dict = field(default_factory=dict)
+    solve_rates: dict = field(default_factory=dict)
     solve_iterations: int = 0
     step_errors: dict = field(default_factory=dict)
+    analysis: list = field(default_factory=list)
 
 
     @staticmethod
@@ -233,12 +354,15 @@ class Diagnostics:
 
         if self.solve_residuals:
             lines.append(f"\n  Implicit solver residuals ({self.solve_iterations} iterations):")
-            for obj, err in self.solve_residuals.items():
-                lines.append(f"    {self._label(obj)}: {err:.2e}")
+            for line in _residual_lines(self.solve_residuals, self.solve_rates, self._label):
+                lines.append(f"    {line}")
 
         if self.loop_residuals:
             lines.append(f"\n  Algebraic loop residuals ({self.loop_iterations} iterations):")
-            for obj, err in self.loop_residuals.items():
-                lines.append(f"    {self._label(obj)}: {err:.2e}")
+            for line in _residual_lines(self.loop_residuals, self.loop_rates, self._label):
+                lines.append(f"    {line}")
+
+        for analysis in self.analysis:
+            lines.append("\n" + analysis.summary())
 
         return "\n".join(lines)

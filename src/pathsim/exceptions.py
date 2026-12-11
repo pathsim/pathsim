@@ -77,3 +77,59 @@ class LinearizationError(Exception):
         except LinearizationError as e:
             print(f"system is not linearizable: {e}")
     """
+
+
+class ConvergenceError(RuntimeError):
+    """Exception that is raised when a fixed-point iteration of the simulation
+    does not converge, the algebraic loop solve or the steady state solve.
+
+    The message has the residual and the observed contraction rate of every
+    loop-closing connection or block. The exception carries the linearized
+    analysis of the iteration, which says which part of the system does not
+    converge and why, see 'optim.convergence'. The simulation attaches it with
+    'Simulation.loop_analysis' for the cycles of the connections that did not
+    converge or with 'Simulation.solve_analysis'. It is a 'RuntimeError', so
+    existing handlers keep working.
+
+    Parameters
+    ----------
+    message : str
+        message describing the failure
+    analysis : list[ConvergenceAnalysis]
+        analysis of the parts of the system that the iteration solves
+    connections : list[Connection]
+        loop-closing connections that did not converge, for a loop solve
+
+    Attributes
+    ----------
+    analysis : list[ConvergenceAnalysis]
+        analysis of the parts of the system that the iteration solves, the
+        string of the exception is the message followed by their summaries
+    connections : list[Connection]
+        loop-closing connections that did not converge, for a loop solve
+
+    Example
+    -------
+
+    Inspect the analysis of the iteration that did not converge:
+
+    .. code-block:: python
+
+        from pathsim.exceptions import ConvergenceError
+
+        try:
+            Sim.run(10)
+        except ConvergenceError as e:
+            for a in e.analysis:
+                print(a.radius, a.distance, a.gain)
+    """
+
+    def __init__(self, message, analysis=None, connections=None):
+        super().__init__(message)
+        self.analysis = [] if analysis is None else list(analysis)
+        self.connections = [] if connections is None else list(connections)
+
+
+    def __str__(self):
+        """Message followed by the summaries of the analyses"""
+        return "\n\n".join([super().__str__(), *(a.summary() for a in self.analysis)])

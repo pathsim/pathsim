@@ -4,7 +4,7 @@
 ##                                  (optim/booster.py)
 ##
 ##       class to boost connections, injecting a fixed point acelerator for loop 
-##             closing connections to simplify the algebraic loop solver
+##        closing connections, and the algebraic loop solver that steps them
 ##
 ########################################################################################
 
@@ -13,6 +13,7 @@
 import numpy as np
 
 from .anderson import Anderson
+from ..exceptions import ConvergenceError
 
 
 # CLASS =================================================================================
@@ -98,3 +99,75 @@ class ConnectionBooster:
         self.set(_val)
         self.history = _val
         return res
+
+
+# LOOP SOLVER ===========================================================================
+
+def solve_loops(graph, boosters, tracker, t, tolerance, iterations_max):
+    """Algebraic loop solve of a system with accelerated fixed-point iterations
+    on the broken loop directed graph. The blocks of the broken loops are
+    evaluated in the order of their algebraic depth, and the boosters of the
+    loop-closing connections update the values that close the loops.
+
+    This is the one loop solver of 'Simulation' and 'Subsystem'.
+
+    Parameters
+    ----------
+    graph : Graph
+        assembled graph of the system
+    boosters : list[ConnectionBooster]
+        boosters of the loop-closing connections of 'graph'
+    tracker : ConvergenceTracker
+        tracker for the residuals of the boosters
+    t : float
+        evaluation time for system function
+    tolerance : float
+        tolerance for the fixed-point residuals of the boosters
+    iterations_max : int
+        maximum number of fixed-point iterations
+
+    Raises
+    ------
+    ConvergenceError
+        if the loops do not converge within 'iterations_max', with the
+        residual and the observed contraction rate of every loop-closing
+        connection in the message and the connections that did not converge
+    """
+
+    #reset accelerators of loop closing connections and the residual history
+    for con_booster in boosters:
+        con_booster.reset()
+    tracker.reset()
+
+    #perform solver iterations on algebraic loops
+    for iteration in range(1, iterations_max):
+
+        #iterate DAG depths of broken loops
+        for _, blocks_loop, connections_loop in graph.loop():
+
+            #update blocks at algebraic depth
+            for block in blocks_loop:
+                if block: block.update(t)
+
+            #update connenctions at algebraic depth (data transfer)
+            for connection in connections_loop:
+                if connection: connection.update()
+
+        #step boosters of loop closing connections
+        tracker.begin_iteration()
+        for con_booster in boosters:
+            tracker.record(con_booster, con_booster.update())
+
+        #check convergence
+        if tracker.converged(tolerance):
+            tracker.iterations = iteration
+            return
+
+    #not converged -> error with per-connection details
+    tracker.iterations = iterations_max
+    details = tracker.details(lambda b: str(b.connection))
+    raise ConvergenceError(
+        "algebraic loop not converged (iters: {}, err: {:.2e})\n{}".format(
+            iterations_max, tracker.max_error, "\n".join(details)),
+        connections=[b.connection for b in tracker.unconverged(tolerance)]
+        )

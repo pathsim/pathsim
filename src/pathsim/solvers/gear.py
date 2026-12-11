@@ -395,6 +395,27 @@ class GEAR(ImplicitSolver):
 
     # methods for timestepping ---------------------------------------------------------
 
+    def fixed_point_coefficients(self, dt):
+        """Coefficients of the fixed-point map of the current step, the
+        state enters through the right hand side with the leading coefficient
+        of the multistep formula, or as in the startup method while the history
+        is too short, see 'ImplicitSolver.fixed_point_coefficients'.
+
+        Parameters
+        ----------
+        dt : float
+            integration timestep
+
+        Returns
+        -------
+        a, h : float
+            coefficients of the state and of the right hand side
+        """
+        if self._needs_startup:
+            return self.startup.fixed_point_coefficients(dt)
+        return 0.0, self.F[self.n] * dt
+
+
     def solve(self, f, J, dt):
         """Solves the implicit update equation using the optimizer of the engine.
         
@@ -428,8 +449,9 @@ class GEAR(ImplicitSolver):
         #use the jacobian
         if J is not None:
 
-            #optimizer step with block local jacobian
-            self.x, err = self.opt.step(self.x, g, self.F[self.n] * dt * J)
+            #optimizer step with the jacobian of the fixed-point map
+            _, h = self.fixed_point_coefficients(dt)
+            self.x, err = self.opt.step(self.x, g, h * J)
 
         else:
             #optimizer step (pure)
@@ -795,50 +817,6 @@ class GEAR52A(GEAR):
 
 
     # methods for timestepping ---------------------------------------------------------
-
-    def solve(self, f, J, dt):
-        """Solves the implicit update equation using the optimizer of the engine.
-        
-        Parameters
-        ----------
-        f : array_like
-            evaluation of function
-        J : array_like
-            evaluation of jacobian of function
-        dt : float 
-            integration timestep
-
-        Returns
-        -------
-        err : float
-            residual error of the fixed point update equation
-
-        """
-
-        #not enough history for full order -> solve with startup method
-        if self._needs_startup:
-            err = self.startup.solve(f, J, dt)
-            self.x = self.startup.get()
-            return err
-        
-        #fixed-point function update (faster then sum comprehension)
-        g = self.F[self.n] * dt * f
-        for b, k in zip(self.history, self.K[self.n]):
-            g = g + b * k
-
-        #use the jacobian
-        if J is not None:
-
-            #optimizer step with block local jacobian
-            self.x, err = self.opt.step(self.x, g, self.F[self.n] * dt * J)
-
-        else:
-            #optimizer step (pure)
-            self.x, err = self.opt.step(self.x, g, None)
-
-        #return the fixed-point residual
-        return err
-
 
     def step(self, f, dt):
         """Finalizes the timestep by resetting the solver for the implicit 
