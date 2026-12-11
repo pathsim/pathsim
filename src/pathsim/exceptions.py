@@ -133,3 +133,48 @@ class ConvergenceError(RuntimeError):
     def __str__(self):
         """Message followed by the summaries of the analyses"""
         return "\n\n".join([super().__str__(), *(a.summary() for a in self.analysis)])
+
+
+class TimestepError(RuntimeError):
+    """Exception that is raised when the error control of an adaptive solver
+    rejects a timestep at the minimum timestep 'dt_min' of the simulation.
+
+    There is no smaller timestep to retry with, so the run ends. The message
+    has the time, the timestep and the scaled local truncation error of every
+    block that rejected the step, the error relative to its tolerance, which
+    is accepted at 1 or less. An implicit solve that does not converge at
+    'dt_min' raises a 'ConvergenceError' instead. It is a 'RuntimeError'.
+
+    Parameters
+    ----------
+    message : str
+        message describing the failure
+    errors : dict
+        block -> float, scaled local truncation error of the blocks that
+        rejected the step
+
+    Attributes
+    ----------
+    errors : dict
+        block -> float, scaled local truncation error of the blocks that
+        rejected the step
+
+    Example
+    -------
+
+    Find the blocks whose tolerance cannot be met:
+
+    .. code-block:: python
+
+        from pathsim.exceptions import TimestepError
+
+        try:
+            Sim.run(10)
+        except TimestepError as e:
+            for block, error in e.errors.items():
+                print(block, error)
+    """
+
+    def __init__(self, message, errors=None):
+        super().__init__(message)
+        self.errors = {} if errors is None else dict(errors)
