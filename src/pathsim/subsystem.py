@@ -1048,3 +1048,11 @@ class Subsystem(Block):
         """
         for block in self._blocks_dyn:
             if block: block.buffer(dt)
+
+
+    def restart(self):
+        """restart the integration engines of the internal
+        blocks at a discontinuity
+        """
+        for block in self._blocks_dyn:
+            if block: block.restart()

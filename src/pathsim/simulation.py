@@ -1788,6 +1788,20 @@ class Simulation:
             if block: block.buffer(dt)
 
 
+    def _restart(self):
+        """Restart the integration engines from the current states after
+        events are resolved. An event is a discontinuity, so the history of
+        multistep methods from before the event is not valid after it.
+        """
+
+        #restart the dummy engine (allways)
+        self.engine.restart()
+
+        #restart the engines of stateful blocks
+        for block in self._blocks_dyn:
+            if block: block.restart()
+
+
     def _step(self, t, dt):
         """Performs the 'step' method for dynamical blocks with internal 
         states that have a numerical integration engine. 
@@ -2048,7 +2062,8 @@ class Simulation:
         total_evals += 1
 
         #handle detected events chronologically
-        for event, close, ratio in self._detected_events(time_dt):
+        detected_events = self._detected_events(time_dt)
+        for event, close, ratio in detected_events:
             if is_adaptive:
                 #adaptive: only resolve if close enough to event
                 if close:
@@ -2064,6 +2079,10 @@ class Simulation:
                 event.resolve(self.time + ratio * dt)
                 self._update(time_dt)
                 total_evals += 1
+
+        #the next timestep starts after the resolved events
+        if detected_events:
+            self._restart()
 
         #update diagnostics snapshot for this timestep
         self._snapshot(time_dt)
@@ -2173,13 +2192,18 @@ class Simulation:
             self._update(self.time)
 
             #catch and resolve initial events
-            for event, *_ in self._detected_events(self.time):
+            detected_events = self._detected_events(self.time)
+            for event, *_ in detected_events:
 
                 #resolve events directly
                 event.resolve(self.time)
 
                 #evaluate system function again -> propagate event
                 self._update(self.time)
+
+            #the first timestep starts after the resolved events
+            if detected_events:
+                self._restart()
 
         except StopSimulation as e:
             self.logger.info(f"STOP (StopSimulation: '{e}')")

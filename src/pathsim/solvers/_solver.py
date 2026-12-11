@@ -294,6 +294,18 @@ class Solver:
         self.history.appendleft(self.x)
 
 
+    def restart(self):
+        """Restart the integration from the current state at a discontinuity,
+        such as an event, where the solution of the past timesteps does not
+        continue into the next timestep.
+
+        Single step methods start every timestep from the current state, so
+        there is nothing to do. Multistep methods override this to drop the
+        history of past timesteps.
+        """
+        pass
+
+
     @classmethod
     def cast(cls, other, parent, **solver_kwargs):
         """Cast the integration engine to the new type and initialize 
