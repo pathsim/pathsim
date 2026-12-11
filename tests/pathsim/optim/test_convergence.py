@@ -10,6 +10,7 @@
 import unittest
 import numpy as np
 
+from itertools import islice
 from unittest import mock
 
 from pathsim import Simulation, Connection, Subsystem, Interface
@@ -426,6 +427,34 @@ class TestSolveAnalysis(unittest.TestCase):
             loop.assert_not_called()
             for snapshot in Sim.diagnostics_history:
                 self.assertEqual(snapshot.analysis, [])
+
+
+    def test_adaptive_solve_at_dt_min_raises_with_analysis(self):
+        """an adaptive implicit solve that does not converge at 'dt_min' ends
+        the run with the analysis of the solve, the implicit stage of ESDIRK43
+        with 'h = dt / 4' has the radius '10 h / (1 + h) = 2' at 'dt = 1'"""
+
+        dt = 1.0
+        Sim, ss1, ss2 = _coupled(dt, Solver=ESDIRK43, dt_min=dt, diagnostics=True)
+
+        #at most 'steps' timesteps, a run that retries the same timestep fails
+        steps = 100
+        with self.assertRaises(ConvergenceError) as ctx:
+            for _ in islice(Sim._run_loop(1.0, reset=False, adaptive=True), steps):
+                pass
+
+        h = dt * ESDIRK43().BT[1][1]
+        (analysis,) = ctx.exception.analysis
+        self.assertEqual(analysis.kind, "solve")
+        self.assertEqual(analysis.blocks, [ss1, ss2])
+        self.assertAlmostEqual(analysis.radius, 10.0 * h / (1.0 + h))
+        self.assertEqual(Sim.diagnostics.analysis, [analysis])
+        self.assertIn(analysis.summary(), str(ctx.exception))
+
+        #the run ends at the time and in the state of the last accepted timestep
+        self.assertEqual(Sim.time, 0.0)
+        self.assertEqual(ss1.state, 1.0)
+        self.assertEqual(ss2.state, 0.0)
 
 
     def test_malformed_jacobian_does_not_stop_the_run(self):

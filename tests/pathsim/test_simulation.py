@@ -12,6 +12,8 @@
 import unittest
 import numpy as np
 
+from itertools import islice
+
 from pathsim.simulation import Simulation
 
 #for testing
@@ -42,9 +44,10 @@ from pathsim._constants import (
 from pathsim.blocks import Source, Relay
 from pathsim.events.schedule import Schedule
 from pathsim.events._event import Event
-from pathsim.exceptions import StopSimulation
+from pathsim.exceptions import StopSimulation, TimestepError
+from pathsim.events import ZeroCrossing
 from pathsim.blocks import WhiteNoise, Spectrum
-from pathsim.solvers import EUF, RK4, BDF2, BDF3, GEAR32, GEAR52A, ESDIRK43
+from pathsim.solvers import EUF, RK4, BDF2, BDF3, GEAR32, GEAR52A, ESDIRK43, RKCK54
 
 
 # TESTS ================================================================================
@@ -1551,3 +1554,71 @@ class TestSimulationScaleInvariance(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
+
+class TestSimulationMinimumTimestep(unittest.TestCase):
+    """An adaptive timestep at 'dt_min' has no smaller timestep to retry with.
+    The runs are consumed for at most 'steps' timesteps, so that a run that
+    retries the same timestep fails the test instead of running forever."""
+
+    steps = 10000
+
+    def _run(self, Sim, duration):
+        """consume at most 'steps' timesteps of an adaptive run"""
+        for _ in islice(Sim._run_loop(duration, reset=False, adaptive=True), self.steps):
+            pass
+
+    def _stiff(self, dt_min):
+        """'x' = -1e4 x' with an explicit solver, stable for 'dt' below about 3e-4"""
+        ode = ODE(lambda x, u, t: -1e4 * x, 1.0)
+        Sim = Simulation(
+            [ode], [], Solver=RKCK54, dt=1e-2, dt_min=dt_min, log=False, diagnostics=True
+            )
+        return Sim, ode
+
+    def test_error_control_rejects_dt_min(self):
+        """the run ends with the scaled errors of the blocks that reject the
+        timestep, at the time and in the state of the last accepted timestep"""
+
+        Sim, ode = self._stiff(dt_min=1e-3)
+
+        with self.assertRaises(TimestepError) as ctx:
+            self._run(Sim, 1.0)
+
+        errors = ctx.exception.errors
+        self.assertEqual(list(errors), [ode])
+        self.assertGreater(errors[ode], 1.0)
+
+        self.assertEqual(Sim.time, 0.0)
+        self.assertEqual(ode.state, 1.0)
+
+        #the rejected step is in the diagnostics snapshot
+        suc, err, _ = Sim.diagnostics.step_errors[ode]
+        self.assertFalse(suc)
+        self.assertEqual(err, errors[ode])
+
+    def test_rejected_steps_above_dt_min_are_retried(self):
+        """the same system with 'dt_min' below the stability limit finishes"""
+
+        Sim, ode = self._stiff(dt_min=1e-6)
+        self._run(Sim, 1e-2)
+
+        self.assertAlmostEqual(Sim.time, 1e-2)
+
+    def test_event_at_dt_min_is_resolved(self):
+        """an event function with a jump is never close to zero, the event is
+        resolved at the end of the timestep at 'dt_min' that contains it"""
+
+        t_jump, dt_min = 0.3, 1e-3
+        src = Source(lambda t: 1.0 if t > t_jump else -1.0)
+        ode = ODE(lambda x, u, t: -x, 1.0)
+        evt = ZeroCrossing(func_evt=lambda t: src.outputs[0])
+        Sim = Simulation(
+            [src, ode], [], [evt], Solver=RKCK54, dt=1e-2, dt_min=dt_min, log=False
+            )
+        self._run(Sim, 1.0)
+
+        self.assertAlmostEqual(Sim.time, 1.0)
+        (t_evt,) = list(evt)
+        self.assertGreater(t_evt, t_jump)
+        self.assertLessEqual(t_evt, t_jump + dt_min)
