@@ -236,10 +236,11 @@ class Event:
         npz_data : dict
             numpy arrays keyed by path
         """
-        #extract history eval value
+        #extract history eval value, a numpy scalar or an array of one 
+        #value (an event function that reads a block output) as python scalar
         hist_eval, hist_time = self._history
         if hist_eval is not None and hasattr(hist_eval, 'item'):
-            hist_eval = float(hist_eval)
+            hist_eval = hist_eval.item()
 
         json_data = {
             "type": self.__class__.__name__,

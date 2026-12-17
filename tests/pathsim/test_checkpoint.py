@@ -418,6 +418,35 @@ class TestNoiseCheckpoint:
         assert pn.n_samples == n_samples_before
         assert np.allclose(pn.octave_values, octaves_before)
 
+    def test_continued_run_reproduces_uninterrupted_run(self):
+        """A seeded noise run continued from a checkpoint is the same as
+        the uninterrupted run, the state of the generator is restored."""
+        for Noise, sampling_period in [
+            (WhiteNoise, None), (WhiteNoise, 0.05),
+            (PinkNoise, None), (PinkNoise, 0.05)
+            ]:
+
+            def build():
+                noise, scope = Noise(sampling_period=sampling_period, seed=3), Scope()
+                sim = Simulation([noise, scope], [Connection(noise, scope)], dt=0.01, log=False)
+                return sim, scope
+
+            sim_a, scope_a = build()
+            sim_a.run(0.5)
+            with tempfile.TemporaryDirectory() as tmpdir:
+                path = os.path.join(tmpdir, "cp")
+                sim_a.save_checkpoint(path)
+                sim_a.run(0.5)
+
+                sim_b, scope_b = build()
+                sim_b.load_checkpoint(path)
+                sim_b.run(0.5)
+
+            time_a, data_a = scope_a.read()
+            time_b, data_b = scope_b.read()
+            assert np.array_equal(time_a, time_b)
+            assert np.array_equal(data_a, data_b)
+
 
 class TestRNGCheckpoint:
     """Test RandomNumberGenerator checkpoint."""
@@ -803,3 +832,24 @@ class TestSimulationCheckpointExtended:
         e.reset()
         e.load_checkpoint(prefix, json_data, npz_data)
         assert e._history[0] == pytest.approx(0.5)
+
+    def test_event_array_history(self):
+        """Event with a one value array in history, the output of a block
+        read with 'block()', serializes correctly."""
+        from pathsim.events import ZeroCrossing
+
+        integ, const = Integrator(1.0), Constant(-1.0)
+        e = ZeroCrossing(func_evt=lambda t: integ()[-1])
+        sim = Simulation([integ, const], [Connection(const, integ)], [e], dt=0.01, log=False)
+        sim.run(0.5)
+        hist_eval, hist_time = e._history
+        assert np.shape(hist_eval) == (1,)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "cp")
+            sim.save_checkpoint(path)
+            e.reset()
+            sim.load_checkpoint(path)
+
+        assert e._history[0] == pytest.approx(hist_eval[0])
+        assert e._history[1] == hist_time
