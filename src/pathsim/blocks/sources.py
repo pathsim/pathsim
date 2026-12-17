@@ -241,7 +241,7 @@ class TriangleWaveSource(Source):
         out : float
             trig wave value
         """
-        return 2 * abs(t*f - np.floor(t*f + 0.5)) - 1
+        return 4 * abs(t*f - np.floor(t*f + 0.5)) - 1
 
 
 @mutable
