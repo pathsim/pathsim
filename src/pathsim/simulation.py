@@ -42,7 +42,7 @@ from .utils.deprecation import deprecated
 from .utils.portreference import PortReference
 from .utils.progresstracker import ProgressTracker
 from .utils.diagnostics import Diagnostics, ConvergenceTracker, StepTracker
-from .utils.logger import LoggerManager
+from .utils.logger import LoggerManager, SwitchedLogger
 
 from .solvers import SSPRK22, SteadyState
 
@@ -279,14 +279,18 @@ class Simulation:
         #diagnostics history (list of snapshots per timestep)
         self._diagnostics_history = [] if diagnostics == "history" else None
 
-        #initialize logging 
-        logger_mgr = LoggerManager(
-            enabled=bool(self.log),
-            output=self.log if isinstance(self.log, str) else None,
-            level=logging.INFO,
-            date_format='%H:%M:%S'
-            )
-        self.logger = logger_mgr.get_logger("simulation")
+        #initialize logging, the loggers of the package share one output,
+        #which a simulation that logs sets, the messages of a simulation
+        #follow its own 'log'
+        logger_mgr = LoggerManager()
+        if self.log:
+            logger_mgr.configure(
+                enabled=True,
+                output=self.log if isinstance(self.log, str) else None,
+                level=logging.INFO,
+                date_format='%H:%M:%S'
+                )
+        self.logger = SwitchedLogger(logger_mgr.get_logger("simulation"), self)
         self.logger.info(f"LOGGING (log: {self.log})")
 
         #prepare and add blocks (including internal events)
