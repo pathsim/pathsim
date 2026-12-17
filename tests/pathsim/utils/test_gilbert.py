@@ -10,6 +10,7 @@
 # IMPORTS ==============================================================================
 
 import unittest
+import warnings
 import numpy as np
 from pathsim.utils.gilbert import gilbert_realization
 
@@ -61,6 +62,21 @@ class TestGilbertRealization(unittest.TestCase):
         A, B, C, D = gilbert_realization(Poles, Residues, Const)
 
         for s in [0, 1j, 10j, 100j]:
+            ss_eval = evaluate_statespace(s, A, B, C, D)
+            pr_eval = evaluate_poleresidue(s, Poles, Residues, Const)
+            self.assertArrayAlmostEqual(ss_eval, pr_eval, places=12)
+
+    def test_siso_imaginary_poles(self):
+        Poles = [1j, -1j, -2]
+        Residues = [0.5j, -0.5j, 1]
+        Const = 0.0
+
+        #purely imaginary poles are classified without a division by their real part
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            A, B, C, D = gilbert_realization(Poles, Residues, Const)
+
+        for s in [0, 0.5, 2j, 10j]:
             ss_eval = evaluate_statespace(s, A, B, C, D)
             pr_eval = evaluate_poleresidue(s, Poles, Residues, Const)
             self.assertArrayAlmostEqual(ss_eval, pr_eval, places=12)
