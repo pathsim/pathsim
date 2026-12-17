@@ -2551,6 +2551,11 @@ class Simulation:
             log=self.log
             )
 
+        #reset before the start of the pacing is taken, so that 
+        #the pacing starts at the time of the reset
+        if reset:
+            self.reset()
+
         #realtime timing setup
         tick_interval = 1.0 / tickrate
         last_tick = time.perf_counter()
@@ -2561,7 +2566,7 @@ class Simulation:
         with tracker:
 
             #create the core simulation loop generator
-            loop = self._run_loop(duration, reset, adaptive, tracker=tracker)
+            loop = self._run_loop(duration, False, adaptive, tracker=tracker)
 
             #realtime pacing loop
             while self._active:
