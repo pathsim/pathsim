@@ -11,7 +11,7 @@ import unittest
 import numpy as np
 
 from pathsim import Simulation, Connection
-from pathsim.blocks import ODE, Constant, Amplifier, Scope, SquareWaveSource
+from pathsim.blocks import ODE, Constant, Amplifier, Scope, SquareWaveSource, Source, Delay
 from pathsim.solvers.esdirk43 import ESDIRK43
 from pathsim.solvers.rk4 import RK4
 
@@ -83,6 +83,25 @@ class TestPeriodicSteadyState(unittest.TestCase):
         self.assertAlmostEqual(float(ode.engine.state[0]), -np.tanh(0.25), places=8)
 
 
+    def test_delay(self):
+        #x' = -x + sin(t - 1/2) through a delay of 1/2, the periodic solution
+        #is x_p(t) = (sin(t - 1/2) - cos(t - 1/2))/2, the bound is of the order
+        #of the error of the linear interpolation of the delay buffer, O(dt^2)
+        src = Source(np.sin)
+        dly = Delay(0.5)
+        ode = ODE(lambda x, u, t: -x + u[0], 0.0)
+        sim = Simulation(
+            blocks=[src, dly, ode],
+            connections=[Connection(src, dly), Connection(dly, ode)],
+            dt=0.01, Solver=RK4, log=False
+            )
+        success, iters, res = sim.pss(period=2*np.pi, dt=0.01)
+        self.assertTrue(success)
+        t0 = sim.time
+        expected = 0.5 * (np.sin(t0 - 0.5) - np.cos(t0 - 0.5))
+        self.assertAlmostEqual(float(ode.engine.state[0]), expected, places=4)
+
+
     def test_sampling_suppressed_during_shooting(self):
         #scopes must not record during the shooting iterations
         ode = ODE(lambda x, u, t: -x + np.sin(t), 0.0)
@@ -95,7 +114,7 @@ class TestPeriodicSteadyState(unittest.TestCase):
         sim.pss(period=2*np.pi, dt=0.01)
         self.assertEqual(len(sco.recording_time), 0)
         #sampling is re-enabled afterwards
-        self.assertTrue(sim._sampling_enabled)
+        self.assertTrue(sim._recording_enabled)
 
 
     def test_no_dynamic_states(self):

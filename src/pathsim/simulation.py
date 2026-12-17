@@ -260,8 +260,9 @@ class Simulation:
         #flag for setting the simulation active
         self._active = True
 
-        #flag to suppress data sampling (used during shooting iterations)
-        self._sampling_enabled = True
+        #flag to suppress the sampling of recording blocks (used during 
+        #shooting iterations)
+        self._recording_enabled = True
 
         #time of the last system evaluation that is still current: nothing
         #changed the blocks since, so a first explicit stage at that time can
@@ -1608,8 +1609,10 @@ class Simulation:
         timesteps. The system is periodic, so every period is the same period
         map, and the simulation time is not rewound between the shots. This
         way scheduled events and the other time dependent states of the blocks
-        and events continue as in a transient run. Data sampling is suppressed
-        during the shooting iterations, so recording blocks stay clean; after
+        and events continue as in a transient run. The sampling of recording 
+        blocks such as the 'Scope' is suppressed during the shooting iterations,
+        so they stay clean, blocks whose sampling is part of the dynamics such 
+        as the 'Delay' are sampled; after
         convergence the engines are left at the limit-cycle initial state and
         the simulation time at the start of a cycle, a whole number of periods
         after the start of the shooting, ready for a final recording run over
@@ -1675,9 +1678,9 @@ class Simulation:
             f"PSS -> STARTING (period: {period}, transient: {transient})"
             )
 
-        #suppress data sampling during the shooting iterations
-        _sampling = self._sampling_enabled
-        self._sampling_enabled = False
+        #suppress the sampling of recording blocks during the shooting iterations
+        _recording = self._recording_enabled
+        self._recording_enabled = False
 
         success, residual, it = False, 0.0, 0
         with Timer(verbose=False) as T:
@@ -1705,7 +1708,7 @@ class Simulation:
                         success = True
                         break
             finally:
-                self._sampling_enabled = _sampling
+                self._recording_enabled = _recording
 
         #log the outcome
         if success:
@@ -1787,14 +1790,16 @@ class Simulation:
         t : float
             time where to sample
         """
-        #sampling can be suppressed during shooting iterations
-        if not self._sampling_enabled:
-            return
         for block in self.blocks:
             if block:
-                block.sample(t, dt)
+                #recording blocks are not sampled while recording is suppressed
+                #during shooting iterations, blocks whose sampling changes 
+                #their outputs or states are part of the dynamics
                 if block._samples_outputs:
+                    block.sample(t, dt)
                     self._evaluated = None
+                elif self._recording_enabled:
+                    block.sample(t, dt)
 
 
     def _buffer(self, t, dt):
