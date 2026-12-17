@@ -122,7 +122,7 @@ class Sqrt(Math):
         #create internal algebraic operator
         self.op_alg = Operator(
             func=lambda x: np.sqrt(abs(x)), 
-            jac=lambda x: np.diag(1/np.sqrt(abs(x)))
+            jac=lambda x: np.diag(np.sign(x)/(2*np.sqrt(abs(x))))
             )
 
 
@@ -215,15 +215,12 @@ class PowProd(Math):
             else:
                 exps = np.array(self.exponents)
             
-            product = np.prod(np.power(x, exps))
+            powers = np.power(x, exps)
             
             # Jacobian is a row vector since output is scalar
             jac = np.zeros((1, len(x)))
             for j in range(len(x)):
-                if x[j] != 0:
-                    jac[0, j] = product * exps[j] / x[j]
-                else:
-                    jac[0, j] = 0
+                jac[0, j] = exps[j] * np.power(x[j], exps[j] - 1) * np.prod(np.delete(powers, j))
             
             return jac
 

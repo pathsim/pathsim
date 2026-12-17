@@ -13,6 +13,16 @@ from tests.pathsim.blocks._embedding import Embedding
 
 # TESTS ================================================================================
 
+def finite_difference_jacobian(func, x, h=1e-6):
+    """central difference jacobian, truncation error O(h^2)"""
+    x = np.asarray(x, dtype=float)
+    cols = []
+    for j in range(len(x)):
+        dx = np.zeros_like(x)
+        dx[j] = h
+        cols.append((np.atleast_1d(func(x + dx)) - np.atleast_1d(func(x - dx))) / (2*h))
+    return np.array(cols).T
+
 class TestSin(unittest.TestCase):
     """
     Test the implementation of the 'Sin' block class
@@ -86,6 +96,15 @@ class TestSqrt(unittest.TestCase):
         E = Embedding(B, src, ref)
         
         for t in range(10): self.assertTrue(np.allclose(*E.check_MIMO(t)))
+
+    def test_jacobian(self):
+        """jacobian sign(u)/(2 sqrt|u|) against central differences"""
+
+        B = Sqrt()
+        x = np.array([0.25, 4.0, -9.0, -0.5])
+        J = B.op_alg.jac(x)
+        np.testing.assert_allclose(J, np.diag(np.sign(x)/(2*np.sqrt(abs(x)))))
+        np.testing.assert_allclose(J, finite_difference_jacobian(B.op_alg._func, x), rtol=1e-6)
 
 
 class TestAbs(unittest.TestCase):
@@ -175,6 +194,29 @@ class TestPowProd(unittest.TestCase):
         E = Embedding(B, src, ref)
         
         for t in range(1, 10): self.assertTrue(np.allclose(*E.check_MIMO(t)))
+
+    def test_jacobian(self):
+        """jacobian against central differences and closed form at zero inputs"""
+
+        for exponents, x in [
+            (2, [1.5, -2.0]),
+            ([2, 3, 1], [1.5, -2.0, 0.5]),
+            ([0.5, -1, 2], [4.0, 2.0, -3.0]),
+            ]:
+            B = PowProd(exponents=exponents)
+            np.testing.assert_allclose(
+                B.op_alg.jac(np.array(x)), 
+                finite_difference_jacobian(B.op_alg._func, x), 
+                rtol=1e-6
+                )
+
+        # d(u1 * u2^2)/du1 = u2^2 also at u1 = 0
+        B = PowProd(exponents=[1, 2])
+        np.testing.assert_allclose(B.op_alg.jac(np.array([0.0, 3.0])), [[9.0, 0.0]])
+
+        # d(u1 * u2 * u3)/du = (u2 u3, u1 u3, u1 u2)
+        B = PowProd(exponents=1)
+        np.testing.assert_allclose(B.op_alg.jac(np.array([0.0, 5.0, 2.0])), [[10.0, 0.0, 0.0]])
 
 
 class TestPolynomial(unittest.TestCase):
