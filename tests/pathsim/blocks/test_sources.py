@@ -17,6 +17,8 @@ from pathsim.blocks.sources import (
     PulseSource, Pulse, ClockSource, Clock, SquareWaveSource, StepSource, Step
 )
 from pathsim.blocks._block import Block
+from pathsim.blocks.scope import Scope
+from pathsim.simulation import Simulation
 from pathsim.connection import Connection
 from pathsim.utils.carrier import Carrier
 from pathsim.events.schedule import Schedule, ScheduleList
@@ -553,6 +555,50 @@ class TestPulseSource(unittest.TestCase):
         P.reset(t=0.7)
         P.update(t=0.7)
         self.assertEqual(P.outputs[0], 1.0)
+
+    def test_reset_with_time_zero(self):
+        """t=0 restarts the pulse cycle at t=0 like any other time"""
+        P = PulseSource(T=1, tau=0.5)
+        P.reset(t=0.0)
+        self.assertEqual(P.events[0].t_start, 0.0)
+
+    def test_reset_restores_schedule(self):
+        """reset without time undoes a reset with time"""
+        P = PulseSource(T=1, t_rise=0.1, t_fall=0.1, tau=0.5, duty=0.5)
+        t_start = [e.t_start for e in P.events]
+        P.reset(t=2.0)
+        P.reset()
+        self.assertEqual([e.t_start for e in P.events], t_start)
+        self.assertEqual(P._phase, 'low')
+
+    def test_waveform(self):
+        """simulated pulse train against the periodic trapezoid, also for 
+        delays beyond one period and negative delays"""
+
+        T, t_rise, t_fall, duty = 1.0, 0.1, 0.2, 0.4
+        t_edges = np.cumsum([0.0, t_rise, T*duty, t_fall])
+
+        def ref(t, tau):
+            if t < tau: 
+                return 0.0
+            s = (t - tau) % T
+            if s < t_edges[1]: return s / t_rise
+            if s < t_edges[2]: return 1.0
+            if s < t_edges[3]: return 1.0 - (s - t_edges[2]) / t_fall
+            return 0.0
+
+        for tau in [0.0, 0.25, 1.3, -0.3, -0.45, -1.7]:
+            P = PulseSource(T=T, t_rise=t_rise, t_fall=t_fall, tau=tau, duty=duty)
+            S = Scope()
+            sim = Simulation([P, S], [Connection(P, S)], dt=0.01, log=False)
+            sim.run(3.0)
+            time, (y,) = S.read()
+
+            #compare away from the edges, where the recorded value is the one before or after the event
+            for t, _y in zip(time, y):
+                s = (t - tau) % T
+                if np.min(np.abs(s - np.r_[t_edges, T])) > 1e-9:
+                    self.assertAlmostEqual(_y, ref(t, tau), places=8, msg=f"tau={tau}, t={t}")
 
 
 

@@ -757,7 +757,8 @@ class PulseSource(Block):
     t_fall : float, optional
         Duration of the falling edge. Default is 0.0.
     tau : float, optional
-        Initial delay before the first pulse cycle begins. Default is 0.0.
+        Initial delay before the first pulse cycle begins. A negative value
+        starts the pulse train before t=0. Default is 0.0.
     duty : float, optional
         Duty cycle, ratio of the pulse ON duration (plateau time only)
         to the total period T (must be between 0 and 1). Default is 0.5.
@@ -810,16 +811,6 @@ class PulseSource(Block):
         self.tau = tau
         self.duty = duty # Duty cycle now refers to the high plateau time
 
-        #internal state
-        self._phase = 'low'
-        self._phase_start_time = self.tau 
-
-        #event timings relative to start of cycle (tau)
-        t_start_rise = self.tau
-        t_start_high = t_start_rise + self.t_rise 
-        t_start_fall = t_start_high + t_plateau 
-        t_start_low  = t_start_fall + self.t_fall 
-
         #define event actions (update phase and start time) 
         def _set_phase_rising(t):
             self._phase = 'rising'
@@ -843,34 +834,64 @@ class PulseSource(Block):
 
         #start rising
         _E_rising = Schedule( 
-            t_start=max(0.0, t_start_rise), 
             t_period=self.T, 
             func_act=_set_phase_rising
             )
 
         #start high plateau (end rising)
         _E_high = Schedule(
-            t_start=max(0.0, t_start_high), 
             t_period=self.T, 
             func_act=_set_phase_high
             )
 
         #start falling
         _E_falling = Schedule( 
-            t_start=max(0.0, t_start_fall), 
             t_period=self.T, 
             func_act=_set_phase_falling
             )
 
         #start low (end falling)
         _E_low = Schedule( 
-            t_start=max(0.0, t_start_low), 
             t_period=self.T, 
             func_act=_set_phase_low
             )
         
         #scheduled events for state transitions
         self.events = [_E_rising, _E_high, _E_falling, _E_low]
+
+        #event times and phase at t=0
+        self._start_cycle()
+
+
+    def _start_cycle(self):
+        """Set the start times of the events and the phase at t=0 for 
+        the pulse train that starts at 'tau'.
+
+        With a negative 'tau' the pulse train started before t=0. Its 
+        events are shifted by whole periods to their first occurrence 
+        at or after t=0 and the phase at t=0 is the one of the last 
+        event before t=0.
+        """
+
+        #event timings relative to start of cycle (tau)
+        t_plateau = self.T * self.duty
+        offsets = np.cumsum([0.0, self.t_rise, t_plateau, self.t_fall])
+        phases = ('rising', 'high', 'falling', 'low')
+
+        self._phase = 'low'
+        self._phase_start_time = self.tau
+
+        for event, phase, offset in zip(self.events, phases, offsets):
+
+            #first occurrence at or after t=0
+            t_first = self.tau + offset
+            n = max(0, int(np.ceil(-t_first / self.T)))
+            event.t_start = t_first + n * self.T
+
+            #last occurrence before t=0 sets the phase at t=0
+            if n > 0 and event.t_start - self.T >= self._phase_start_time:
+                self._phase = phase
+                self._phase_start_time = event.t_start - self.T
 
 
     def reset(self, t: float=None):
@@ -889,7 +910,7 @@ class PulseSource(Block):
                 Time to reset the block state at. If None, resets to initial state.
 
         """
-        if t:
+        if t is not None:
             self._phase_start_time = t
 
             # event timings relative to start of cycle (tau)
@@ -908,8 +929,7 @@ class PulseSource(Block):
                 e.reset()
         else:
             super().reset()
-            self._phase = 'low'
-            self._phase_start_time = self.tau
+            self._start_cycle()
 
     def update(self, t):
         """Calculate the pulse output value based on the current phase.
