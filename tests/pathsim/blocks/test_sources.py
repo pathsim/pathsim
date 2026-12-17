@@ -167,7 +167,26 @@ class TestTriangleWaveSource(unittest.TestCase):
         # Test at t=0 (should be -2)
         S.update(0)
         self.assertAlmostEqual(S.outputs[0], -2, places=10)
-        
+
+    def test_waveform(self):
+        S = TriangleWaveSource(frequency=4, amplitude=3, phase=0)
+
+        # minimum at t=0, zero crossings at quarter periods, maximum at half period
+        for t, ref in [(0, -3), (1/16, 0), (1/8, 3), (3/16, 0), (1/4, -3), (5/16, 0)]:
+            S.update(t)
+            self.assertAlmostEqual(S.outputs[0], ref, places=10)
+
+        # linear between the extrema, spanning [-amplitude, amplitude]
+        t = np.linspace(0, 1/8, 11)
+        for _t in t:
+            S.update(_t)
+            self.assertAlmostEqual(S.outputs[0], -3 + 48*_t, places=10)
+
+        # a phase of pi shifts the maximum to t=0
+        S = TriangleWaveSource(frequency=4, amplitude=3, phase=np.pi)
+        S.update(0)
+        self.assertAlmostEqual(S.outputs[0], 3, places=10)
+
     def test_len(self):
         S = TriangleWaveSource()
         self.assertEqual(len(S), 0)
