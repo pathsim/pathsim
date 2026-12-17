@@ -80,7 +80,7 @@ def gilbert_realization(Poles=[], Residues=[], Const=0.0, tolerance=1e-9):
     _Poles, _Residues = [], []
     for p, R in zip(Poles, Residues):
         # real pole
-        if np.isreal(p) or abs(np.imag(p) / np.real(p)) < tolerance:
+        if np.isreal(p) or abs(np.imag(p)) < tolerance * abs(np.real(p)):
             _Poles.append(p.real)
             _Residues.append(R.real)
         # complex pole
