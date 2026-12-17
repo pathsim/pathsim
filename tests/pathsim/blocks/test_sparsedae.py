@@ -24,9 +24,9 @@ TAU = R * C
 def rc_matrices():
     """RC low-pass with unknowns x = [v1, v2, i]:  v1 = u, v2 - v1 + R i = 0,
     C dv2/dt - i = 0"""
-    S1 = sp.csr_matrix([[1., 0., 0.], [-1., 1., R], [0., 0., -1.]])
-    S2 = sp.csr_matrix([[0., 0., 0.], [0., 0., 0.], [0., C, 0.]])
-    B = sp.csr_matrix([[1.], [0.], [0.]])
+    S1 = sp.csr_array([[1., 0., 0.], [-1., 1., R], [0., 0., -1.]])
+    S2 = sp.csr_array([[0., 0., 0.], [0., 0., 0.], [0., C, 0.]])
+    B = sp.csr_array([[1.], [0.], [0.]])
     return S1, S2, B
 
 
@@ -48,7 +48,7 @@ class TestSparseLinearDAEConstruction(unittest.TestCase):
 
     def test_sizes(self):
         S1, S2, B = rc_matrices()
-        blk = SparseLinearDAE(S1, S2, B, C=sp.csr_matrix([[0., 1., 0.], [0., 0., 1.]]))
+        blk = SparseLinearDAE(S1, S2, B, C=sp.csr_array([[0., 1., 0.], [0., 0., 1.]]))
         self.assertEqual((blk.n, blk.nd, blk.nu, blk.ny), (3, 1, 1, 2))
         self.assertEqual(len(blk.inputs), 1)
         self.assertEqual(len(blk.outputs), 2)
@@ -61,7 +61,7 @@ class TestSparseLinearDAEConstruction(unittest.TestCase):
     def test_labels(self):
         S1, S2, B = rc_matrices()
         blk = SparseLinearDAE(
-            S1, S2, B, C=sp.csr_matrix([[0., 1., 0.]]),
+            S1, S2, B, C=sp.csr_array([[0., 1., 0.]]),
             input_labels=["u"], output_labels=["v2"]
             )
         self.assertEqual(blk.inputs.mapping if hasattr(blk.inputs, "mapping") else {"u": 0}, {"u": 0})
@@ -76,9 +76,9 @@ class TestSparseLinearDAEConstruction(unittest.TestCase):
         with self.assertRaises(ValueError):
             SparseLinearDAE(S1, S2, B[:2])
         with self.assertRaises(ValueError):
-            SparseLinearDAE(S1, S2, B, C=sp.csr_matrix(np.ones((1, 2))))
+            SparseLinearDAE(S1, S2, B, C=sp.csr_array(np.ones((1, 2))))
         with self.assertRaises(ValueError):
-            SparseLinearDAE(S1, S2, B, D=sp.csr_matrix(np.ones((3, 3))))
+            SparseLinearDAE(S1, S2, B, D=sp.csr_array(np.ones((3, 3))))
         with self.assertRaises(ValueError):
             SparseLinearDAE(S1, S2, B, initial_value=np.zeros(4))
         with self.assertRaises(ValueError):
@@ -87,14 +87,14 @@ class TestSparseLinearDAEConstruction(unittest.TestCase):
     def test_no_dynamics(self):
         S1, _, B = rc_matrices()
         with self.assertRaises(ValueError):
-            SparseLinearDAE(S1, sp.csr_matrix((3, 3)), B)
+            SparseLinearDAE(S1, sp.csr_array((3, 3)), B)
 
     def test_not_index1(self):
         #two capacitors in parallel across a source: the charges are not independent
         # x = [v1, v2, i1, i2], v1 = u, v2 = v1 (via R), C dv1/dt etc.
-        S1 = sp.csr_matrix(np.eye(2))
-        S2 = sp.csr_matrix(np.array([[1.0, 1.0], [1.0, 1.0]]))   #identical rows -> singular K
-        B = sp.csr_matrix(np.ones((2, 1)))
+        S1 = sp.csr_array(np.eye(2))
+        S2 = sp.csr_array(np.array([[1.0, 1.0], [1.0, 1.0]]))   #identical rows -> singular K
+        B = sp.csr_array(np.ones((2, 1)))
         with self.assertRaises(ValueError):
             SparseLinearDAE(S1, S2, B)
 
@@ -104,12 +104,48 @@ class TestSparseLinearDAEConstruction(unittest.TestCase):
         with self.assertRaises(ValueError):
             blk._func_alg(np.zeros(1), np.zeros(2), 0.0)
 
+    def test_sparse_array_internals(self):
+        S1, S2, B = rc_matrices()
+        blk = SparseLinearDAE(S1, S2, B, C=sp.csr_array([[0., 1., 0.]]))
+        for name in ("S1", "S2", "B", "C", "D", "_P", "_S2r"):
+            with self.subTest(name=name):
+                self.assertIsInstance(getattr(blk, name), sp.sparray)
+                self.assertFalse(sp.isspmatrix(getattr(blk, name)))
+        #default full state output is a sparse array too
+        self.assertIsInstance(SparseLinearDAE(S1, S2, B).C, sp.sparray)
+
+    def test_legacy_sparse_matrix_inputs(self):
+        #scipy sparse matrices are still accepted and converted to sparse arrays
+        S1, S2, B = rc_matrices()
+        new = SparseLinearDAE(S1, S2, B, C=sp.csr_array([[0., 1., 0.]]), D=sp.csr_array([[3.0]]))
+        old = SparseLinearDAE(
+            sp.csr_matrix(S1), sp.coo_matrix(S2), sp.csc_matrix(B),
+            C=sp.csr_matrix([[0., 1., 0.]]), D=sp.csr_matrix([[3.0]])
+            )
+        for name in ("S1", "S2", "B", "C", "D"):
+            self.assertIsInstance(getattr(old, name), sp.sparray)
+        x, u = np.array([0.5]), np.array([2.0])
+        np.testing.assert_allclose(old._func_dyn(x, u, 0.0), new._func_dyn(x, u, 0.0))
+        np.testing.assert_allclose(old._func_alg(x, u, 0.0), new._func_alg(x, u, 0.0))
+        for a, b in zip(old.to_statespace(0.0), new.to_statespace(0.0)):
+            np.testing.assert_allclose(a, b)
+
+    def test_newton_solve(self):
+        #matrix-free Newton solve matches the dense '(c J - I) y = r'
+        S1, S2, B = rc_matrices()
+        blk = SparseLinearDAE(S1, S2, B, C=sp.csr_array([[0., 1., 0.]]))
+        J = blk._jac.toarray()
+        r = np.array([0.3])
+        for c in (1e-5, 2e-4):
+            y = blk._newton_solve(c, r)
+            np.testing.assert_allclose((c * J - np.eye(blk.nd)) @ y, r, rtol=1e-10)
+
 
 class TestSparseLinearDAEResponse(unittest.TestCase):
 
     def _block(self, **kw):
         S1, S2, B = rc_matrices()
-        return SparseLinearDAE(S1, S2, B, C=sp.csr_matrix([[0., 1., 0.]]), **kw)
+        return SparseLinearDAE(S1, S2, B, C=sp.csr_array([[0., 1., 0.]]), **kw)
 
     def test_step_response_analytic_implicit(self):
         for Solver, tol in ((EUB, 2e-3), (BDF2, 5e-5), (ESDIRK43, 1e-6)):
@@ -159,15 +195,15 @@ class TestSparseLinearDAEResponse(unittest.TestCase):
     def test_feedthrough_flag(self):
         #v1 = u is algebraic in the input, so the potential v1 has direct feedthrough
         S1, S2, B = rc_matrices()
-        direct = SparseLinearDAE(S1, S2, B, C=sp.csr_matrix([[1., 0., 0.]]))
-        state = SparseLinearDAE(S1, S2, B, C=sp.csr_matrix([[0., 1., 0.]]))
+        direct = SparseLinearDAE(S1, S2, B, C=sp.csr_array([[1., 0., 0.]]))
+        state = SparseLinearDAE(S1, S2, B, C=sp.csr_array([[0., 1., 0.]]))
         self.assertEqual(len(direct), 1)
         self.assertEqual(len(state), 0)
 
     def test_D_matrix(self):
         S1, S2, B = rc_matrices()
         blk = SparseLinearDAE(
-            S1, S2, B, C=sp.csr_matrix([[0., 1., 0.]]), D=sp.csr_matrix([[3.0]])
+            S1, S2, B, C=sp.csr_array([[0., 1., 0.]]), D=sp.csr_array([[3.0]])
             )
         self.assertEqual(len(blk), 1)
         out = blk._func_alg(blk.initial_value, np.array([2.0]), 0.0)
@@ -189,15 +225,15 @@ class TestSparseLinearDAEResponse(unittest.TestCase):
     def test_multi_input_superposition(self):
         #two voltage sources through two resistors into one capacitor: v_c' = (u1 + u2 - 2 v) / (R C)
         # x = [v1, v2, vc, i1, i2], v1 = u1, v2 = u2, (v1 - vc) = R i1, (v2 - vc) = R i2, C vc' = i1 + i2
-        S1 = sp.csr_matrix(np.array([
+        S1 = sp.csr_array(np.array([
             [1, 0, 0, 0, 0],
             [0, 1, 0, 0, 0],
             [1, 0, -1, -R, 0],
             [0, 1, -1, 0, -R],
             [0, 0, 0, -1, -1]], dtype=float))
-        S2 = sp.csr_matrix(np.array([[0] * 5] * 4 + [[0, 0, C, 0, 0]], dtype=float))
-        B = sp.csr_matrix(np.array([[1, 0], [0, 1], [0, 0], [0, 0], [0, 0]], dtype=float))
-        blk = SparseLinearDAE(S1, S2, B, C=sp.csr_matrix([[0, 0, 1, 0, 0]], dtype=float))
+        S2 = sp.csr_array(np.array([[0] * 5] * 4 + [[0, 0, C, 0, 0]], dtype=float))
+        B = sp.csr_array(np.array([[1, 0], [0, 1], [0, 0], [0, 0], [0, 0]], dtype=float))
+        blk = SparseLinearDAE(S1, S2, B, C=sp.csr_array([[0, 0, 1, 0, 0]], dtype=float))
 
         u1, u2 = (lambda t: 1.0), (lambda t: 0.5)
         s1, s2, sco = Source(u1), Source(u2), Scope()
