@@ -260,8 +260,9 @@ class Simulation:
         #flag for setting the simulation active
         self._active = True
 
-        #flag to suppress data sampling (used during shooting iterations)
-        self._sampling_enabled = True
+        #flag to suppress the sampling of recording blocks (used during 
+        #shooting iterations)
+        self._recording_enabled = True
 
         #time of the last system evaluation that is still current: nothing
         #changed the blocks since, so a first explicit stage at that time can
@@ -1578,22 +1579,23 @@ class Simulation:
                 b.engine.state = states[i]
                 i += 1
 
+        #the last evaluation of the system used the previous states
+        self._evaluated = None
 
-    def _pss_integrate(self, t_start, period, dt):
-        """Integrate the system over exactly one period with fixed timesteps,
-        leaving the engines at the end-of-period state.
+
+    def _pss_integrate(self, period, dt):
+        """Integrate the system over exactly one period from the current 
+        time with fixed timesteps, leaving the engines at the end-of-period 
+        state and the simulation time at the end of the period.
 
         Parameters
         ----------
-        t_start : float
-            start time of the period
         period : float
             length of the period
         dt : float
             fixed integration timestep
         """
-        self.time = t_start
-        t_end = t_start + period
+        t_end = self.time + period
         while self.time < t_end - 1e-12:
             h = min(dt, t_end - self.time)
             self.timestep(dt=h, adaptive=False)
@@ -1614,18 +1616,24 @@ class Simulation:
 
 
         The fixed point is found by an Anderson accelerated shooting iteration
-        on :math:`x_0`, where each shot integrates one period with fixed
-        timesteps. Data sampling is suppressed during the shooting iterations,
-        so recording blocks stay clean; after convergence the engines are left
-        at the limit-cycle initial state and the simulation time at the cycle
-        start, ready for a final recording run over one period.
+        on :math:`x_0`, where each shot integrates the next period with fixed
+        timesteps. The system is periodic, so every period is the same period
+        map, and the simulation time is not rewound between the shots. This
+        way scheduled events and the other time dependent states of the blocks
+        and events continue as in a transient run. The sampling of recording 
+        blocks such as the 'Scope' is suppressed during the shooting iterations,
+        so they stay clean, blocks whose sampling is part of the dynamics such 
+        as the 'Delay' are sampled; after
+        convergence the engines are left at the limit-cycle initial state and
+        the simulation time at the start of a cycle, a whole number of periods
+        after the start of the shooting, ready for a final recording run over
+        one period.
 
         Note
         ----
         This is a matrix-free shooting method (no monodromy matrix) and is
         best suited to single-step integrators. An optional `transient` run can
-        be used to approach the limit cycle before shooting. Event handling is
-        not considered during the shooting iterations.
+        be used to approach the limit cycle before shooting.
 
         Parameters
         ----------
@@ -1674,17 +1682,16 @@ class Simulation:
             self.logger.info("PSS -> no dynamic states, nothing to solve")
             return True, 0, 0.0
 
-        #cycle start time and shooting accelerator
-        t0 = self.time
+        #shooting accelerator
         acc = Anderson()
 
         self.logger.info(
             f"PSS -> STARTING (period: {period}, transient: {transient})"
             )
 
-        #suppress data sampling during the shooting iterations
-        _sampling = self._sampling_enabled
-        self._sampling_enabled = False
+        #suppress the sampling of recording blocks during the shooting iterations
+        _recording = self._recording_enabled
+        self._recording_enabled = False
 
         success, residual, it = False, 0.0, 0
         with Timer(verbose=False) as T:
@@ -1697,7 +1704,7 @@ class Simulation:
                     x0 = np.concatenate(_states)
 
                     #integrate one period -> period map P(x0)
-                    self._pss_integrate(t0, period, _dt)
+                    self._pss_integrate(period, _dt)
                     x1 = np.concatenate(self._pss_get_state())
 
                     #accelerated fixed-point step on P(x0) = x0, the shooting
@@ -1705,15 +1712,14 @@ class Simulation:
                     x_new, _ = acc.step(x0, x1)
                     residual = float(np.max(np.abs(x1 - x0)))
 
-                    #rewind to the cycle start with the updated initial state
-                    self.time = t0
+                    #start the next period with the updated initial state
                     self._pss_set_state(np.split(x_new, _split))
 
                     if residual <= tolerance:
                         success = True
                         break
             finally:
-                self._sampling_enabled = _sampling
+                self._recording_enabled = _recording
 
         #log the outcome
         if success:
@@ -1795,14 +1801,16 @@ class Simulation:
         t : float
             time where to sample
         """
-        #sampling can be suppressed during shooting iterations
-        if not self._sampling_enabled:
-            return
         for block in self.blocks:
             if block:
-                block.sample(t, dt)
+                #recording blocks are not sampled while recording is suppressed
+                #during shooting iterations, blocks whose sampling changes 
+                #their outputs or states are part of the dynamics
                 if block._samples_outputs:
+                    block.sample(t, dt)
                     self._evaluated = None
+                elif self._recording_enabled:
+                    block.sample(t, dt)
 
 
     def _buffer(self, t, dt):
