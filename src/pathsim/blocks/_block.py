@@ -519,7 +519,16 @@ class Block:
         -------
         A, B, C, D : np.ndarray
             local state space matrices of the block, see 'to_statespace'
+
+        Raises
+        ------
+        LinearizationError
+            if the block has no valid linear model in this operating point,
+            the block is not linearized then
         """
+
+        #the linear model first, a block without one raises before it is switched
+        model = self.to_statespace(t)
 
         #get current state
         u, _, x = self.get_all()
@@ -537,8 +546,7 @@ class Block:
             if self.op_alg: self.op_alg.linearize(x, u, t)
             if self.op_dyn: self.op_dyn.linearize(x, u, t)
 
-        #hand back the linear model the operators just computed
-        return self.to_statespace(t)
+        return model
 
 
     def delinearize(self):
