@@ -73,7 +73,7 @@ class LinearizationError(Exception):
         from pathsim.exceptions import LinearizationError
 
         try:
-            A, B, C, D = Sim.linearize()
+            Sim.linearize()
         except LinearizationError as e:
             print(f"system is not linearizable: {e}")
     """
