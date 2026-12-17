@@ -154,8 +154,9 @@ class Spectrum(Block):
     def reset(self):
         super().reset()
 
-        #local integration time
+        #local integration time and waiting period
         self.time = 0.0
+        self.t_sample = 0.0
         self._integrating = False
 
 

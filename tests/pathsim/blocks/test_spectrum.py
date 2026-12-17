@@ -129,8 +129,9 @@ class TestSpectrum(unittest.TestCase):
         # Reset
         S.reset()
 
-        # Time should be reset
+        # Time and waiting period should be reset
         self.assertEqual(S.time, 0.0)
+        self.assertEqual(S.t_sample, 0.0)
 
 
     def test_kernel_no_alpha(self):
@@ -476,6 +477,18 @@ class TestSpectrumIntegrationTime(unittest.TestCase):
         _, [X] = S.read()
         self.assertAlmostEqual(S.time, 0.99, 12)
         self.assertAlmostEqual(X[0].real, 1.0, 12)
+
+
+    def test_wait_after_reset(self):
+
+        #a timestep that starts before 't_wait' is not integrated after a reset
+        C, S = Constant(1.0), Spectrum(freq=[0.0], t_wait=0.5)
+        Sim = Simulation([C, S], [Connection(C, S)], dt=0.01, Solver=RK4, log=False)
+        Sim.run(1.0)
+        Sim.reset()
+        Sim.timestep()
+        self.assertEqual(S.time, 0.0)
+        self.assertEqual(S.engine.state[0], 0.0)
 
 
 class TestRealtimeSpectrum(unittest.TestCase):
