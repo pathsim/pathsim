@@ -137,13 +137,15 @@ class ConvergenceError(RuntimeError):
 
 class TimestepError(RuntimeError):
     """Exception that is raised when the error control of an adaptive solver
-    rejects a timestep at the minimum timestep 'dt_min' of the simulation.
+    rejects a timestep at the minimum timestep of the simulation, the larger
+    one of 'dt_min' and the spacing of the floating point numbers at the time.
 
     There is no smaller timestep to retry with, so the run ends. The message
     has the time, the timestep and the scaled local truncation error of every
     block that rejected the step, the error relative to its tolerance, which
     is accepted at 1 or less. An implicit solve that does not converge at
-    'dt_min' raises a 'ConvergenceError' instead. It is a 'RuntimeError'.
+    the minimum timestep raises a 'ConvergenceError' instead. It is a
+    'RuntimeError'.
 
     Parameters
     ----------
