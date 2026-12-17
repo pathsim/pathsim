@@ -120,6 +120,33 @@ class TestKalmanFilter(unittest.TestCase):
         self.assertEqual(len(kf), 0)
 
 
+    def test_reset(self):
+        """Test that reset restores the initial estimate and covariance."""
+
+        from pathsim import Simulation, Connection
+        from pathsim.blocks import Constant
+
+        F, H, Q, R = np.eye(1), np.eye(1), np.eye(1) * 0.01, np.eye(1) * 0.1
+        x0, P0 = np.array([1.0]), np.eye(1) * 5.0
+
+        kf = KalmanFilter(F, H, Q, R, x0=x0, P0=P0)
+        src = Constant(5.0)
+        sim = Simulation([src, kf], [Connection(src, kf)], dt=0.01, log=False)
+
+        sim.run(0.1)
+        x, P = kf.x, kf.P
+        self.assertNotEqual(x[0], x0[0])
+
+        sim.reset()
+        np.testing.assert_array_equal(kf.x, x0)
+        np.testing.assert_array_equal(kf.P, P0)
+
+        #the run after the reset is the same as the first one
+        sim.run(0.1)
+        np.testing.assert_array_equal(kf.x, x)
+        np.testing.assert_array_equal(kf.P, P)
+
+
     def test_constant_position_estimation(self):
         """Test Kalman filter on constant position system."""
 
