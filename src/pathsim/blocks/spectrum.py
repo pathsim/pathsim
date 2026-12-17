@@ -30,8 +30,9 @@ class Spectrum(Block):
     Computes continuous time running fourier transform (RFT) of the incoming signal.
     
     A time threshold can be set by 't_wait' to start recording data only after the 
-    simulation time is larger then the specified waiting time, i.e. 't - t_wait > dt'. 
-    This is useful for recording the steady state after all the transients have settled.
+    simulation time has reached the specified waiting time. The first timestep that is 
+    integrated is the first one that starts at or after 't_wait'. This is useful for 
+    recording the steady state after all the transients have settled.
 
     An exponential forgetting factor 'alpha' can be specified for realtime spectral 
     analysis. It biases the spectral components exponentially to the most recent signal 
@@ -117,8 +118,12 @@ class Spectrum(Block):
         #last valid timestep sample for waiting
         self.t_sample = 0.0
 
-        #local integration time
+        #local integration time, the length of the integrated timesteps
         self.time = 0.0
+
+        #the current timestep is integrated, its length is added to the
+        #integration time when it is sampled after it succeeded
+        self._integrating = False
 
         #forgetting factor
         self.alpha = alpha
@@ -151,6 +156,7 @@ class Spectrum(Block):
 
         #local integration time
         self.time = 0.0
+        self._integrating = False
 
 
     def read(self):
@@ -244,11 +250,9 @@ class Spectrum(Block):
         """
         if self.t_sample >= self.t_wait:
 
-            #effective time for integration
-            self.time = t - self.t_wait
-
-            #advance solution of implicit update equation (no jacobian)
-            f = self._kernel(self.engine.state, self.inputs.to_array(), self.time)
+            #advance solution of implicit update equation (no jacobian),
+            #the phase of the kernel is referenced to 't_wait'
+            f = self._kernel(self.engine.state, self.inputs.to_array(), t - self.t_wait)
             return self.engine.solve(f, None, dt)
 
         #no error 
@@ -276,11 +280,12 @@ class Spectrum(Block):
         """
         if self.t_sample >= self.t_wait:
 
-            #effective time for integration
-            self.time = t - self.t_wait
-            
-            #compute update step with integration engine
-            f = self._kernel(self.engine.state, self.inputs.to_array(), self.time)
+            #the timestep is integrated, 't' is a stage time and not its end
+            self._integrating = True
+
+            #compute update step with integration engine, the phase of 
+            #the kernel is referenced to 't_wait'
+            f = self._kernel(self.engine.state, self.inputs.to_array(), t - self.t_wait)
             return self.engine.step(f, dt)
 
         #no error estimate
@@ -312,7 +317,8 @@ class Spectrum(Block):
 
 
     def sample(self, t, dt):
-        """sample time of successfull timestep for waiting period
+        """sample time of successfull timestep for waiting period and add 
+        the length of the timestep to the integration time if it was integrated
     
         Parameters
         ----------
@@ -321,6 +327,10 @@ class Spectrum(Block):
         dt : float
             integration timestep
         """
+        if self._integrating:
+            self.time += dt
+            self._integrating = False
+
         self.t_sample = t
 
 
@@ -517,21 +527,10 @@ class RealtimeSpectrum(Spectrum):
             timestep rescale from adaptive integrators
         """
 
-        #effective time for integration
-        _t = t - self.t_wait
-        if _t > dt:
+        #update realtime plotter
+        if self.time > 2*dt:
+            _, data = self.read()
+            self.plotter.update_all(self.freq, abs(data))
 
-            #update local integtration time
-            self.time = _t
-
-            if self.time > 2*dt:
-                #update realtime plotter
-                _, data = self.read()
-                self.plotter.update_all(self.freq, abs(data))
-
-            #compute update step with integration engine
-            f = self._kernel(self.engine.state, self.inputs.to_array(), _t)
-            return self.engine.step(f, dt)
-
-        #no error estimate
-        return True, 0.0, None
+        #compute update step with integration engine
+        return super().step(t, dt)
