@@ -803,3 +803,24 @@ class TestSimulationCheckpointExtended:
         e.reset()
         e.load_checkpoint(prefix, json_data, npz_data)
         assert e._history[0] == pytest.approx(0.5)
+
+    def test_event_array_history(self):
+        """Event with a one value array in history, the output of a block
+        read with 'block()', serializes correctly."""
+        from pathsim.events import ZeroCrossing
+
+        integ, const = Integrator(1.0), Constant(-1.0)
+        e = ZeroCrossing(func_evt=lambda t: integ()[-1])
+        sim = Simulation([integ, const], [Connection(const, integ)], [e], dt=0.01, log=False)
+        sim.run(0.5)
+        hist_eval, hist_time = e._history
+        assert np.shape(hist_eval) == (1,)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "cp")
+            sim.save_checkpoint(path)
+            e.reset()
+            sim.load_checkpoint(path)
+
+        assert e._history[0] == pytest.approx(hist_eval[0])
+        assert e._history[1] == hist_time
