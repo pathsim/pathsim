@@ -218,6 +218,10 @@ class TestPowProd(unittest.TestCase):
         B = PowProd(exponents=1)
         np.testing.assert_allclose(B.op_alg.jac(np.array([0.0, 5.0, 2.0])), [[10.0, 0.0, 0.0]])
 
+        # d(u1^0 * u2^2)/du = (0, 2 u2) also at u1 = 0
+        B = PowProd(exponents=[0, 2])
+        np.testing.assert_allclose(B.op_alg.jac(np.array([0.0, 3.0])), [[0.0, 6.0]])
+
 
 class TestPolynomial(unittest.TestCase):
     """

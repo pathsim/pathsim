@@ -220,7 +220,8 @@ class PowProd(Math):
             # Jacobian is a row vector since output is scalar
             jac = np.zeros((1, len(x)))
             for j in range(len(x)):
-                jac[0, j] = exps[j] * np.power(x[j], exps[j] - 1) * np.prod(np.delete(powers, j))
+                if exps[j] != 0:
+                    jac[0, j] = exps[j] * np.power(x[j], exps[j] - 1) * np.prod(np.delete(powers, j))
             
             return jac
 
