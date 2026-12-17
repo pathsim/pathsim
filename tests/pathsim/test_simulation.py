@@ -41,7 +41,7 @@ from pathsim._constants import (
     SOL_TOLERANCE_LTE_ABS
     )
 
-from pathsim.blocks import Source, Relay
+from pathsim.blocks import Source, Relay, Counter
 from pathsim.events.schedule import Schedule
 from pathsim.events._event import Event
 from pathsim.exceptions import StopSimulation, TimestepError
@@ -773,6 +773,29 @@ class TestSimulationEvents(unittest.TestCase):
         Sim.reset()
         self.assertEqual(len(evt), 0)
         self.assertEqual(Sim.time, 0.0)
+
+
+    def test_event_of_last_timestep_is_resolved_once(self):
+        """a zero crossing in the last timestep of a run is resolved once,
+        also when a second run continues the simulation"""
+
+        t_evt = 0.995
+        Src = Source(lambda t: t - t_evt)
+        Cnt = Counter()
+        Sim = Simulation(
+            blocks=[Src, Cnt],
+            connections=[Connection(Src, Cnt)],
+            dt=0.01,
+            Solver=RK4,
+            log=False
+            )
+
+        Sim.run(duration=1.0)
+        Sim.run(duration=1.0)
+
+        self.assertEqual(len(Cnt.E), 1)
+        self.assertAlmostEqual(list(Cnt.E)[0], t_evt)
+        self.assertEqual(Cnt.outputs[0], 1)
 
 
 class TestSimulationAdvanced(unittest.TestCase):

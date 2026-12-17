@@ -2278,6 +2278,11 @@ class Simulation:
         try:
             self._update(self.time)
 
+            #the events start from the system at the start time, the history
+            #of a previous run would detect an event of its last timestep again
+            for event in self._get_active_events():
+                event.buffer(self.time)
+
             #catch and resolve initial events
             detected_events = self._detected_events(self.time)
             for event, *_ in detected_events:
