@@ -418,6 +418,35 @@ class TestNoiseCheckpoint:
         assert pn.n_samples == n_samples_before
         assert np.allclose(pn.octave_values, octaves_before)
 
+    def test_continued_run_reproduces_uninterrupted_run(self):
+        """A seeded noise run continued from a checkpoint is the same as
+        the uninterrupted run, the state of the generator is restored."""
+        for Noise, sampling_period in [
+            (WhiteNoise, None), (WhiteNoise, 0.05),
+            (PinkNoise, None), (PinkNoise, 0.05)
+            ]:
+
+            def build():
+                noise, scope = Noise(sampling_period=sampling_period, seed=3), Scope()
+                sim = Simulation([noise, scope], [Connection(noise, scope)], dt=0.01, log=False)
+                return sim, scope
+
+            sim_a, scope_a = build()
+            sim_a.run(0.5)
+            with tempfile.TemporaryDirectory() as tmpdir:
+                path = os.path.join(tmpdir, "cp")
+                sim_a.save_checkpoint(path)
+                sim_a.run(0.5)
+
+                sim_b, scope_b = build()
+                sim_b.load_checkpoint(path)
+                sim_b.run(0.5)
+
+            time_a, data_a = scope_a.read()
+            time_b, data_b = scope_b.read()
+            assert np.array_equal(time_a, time_b)
+            assert np.array_equal(data_a, data_b)
+
 
 class TestRNGCheckpoint:
     """Test RandomNumberGenerator checkpoint."""

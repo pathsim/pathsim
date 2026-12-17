@@ -125,16 +125,21 @@ class WhiteNoise(Block):
 
 
     def to_checkpoint(self, prefix, recordings=False):
-        """Serialize WhiteNoise state including current sample."""
+        """Serialize WhiteNoise state including current sample and the
+        state of the random number generator."""
         json_data, npz_data = super().to_checkpoint(prefix, recordings=recordings)
         json_data["_current_sample"] = float(self._current_sample)
+        json_data["rng_state"] = self._rng.bit_generator.state
         return json_data, npz_data
 
 
     def load_checkpoint(self, prefix, json_data, npz):
-        """Restore WhiteNoise state including current sample."""
+        """Restore WhiteNoise state including current sample and the
+        state of the random number generator."""
         super().load_checkpoint(prefix, json_data, npz)
         self._current_sample = json_data.get("_current_sample", 0.0)
+        if "rng_state" in json_data:
+            self._rng.bit_generator.state = json_data["rng_state"]
 
 
 class PinkNoise(Block):
@@ -285,18 +290,23 @@ class PinkNoise(Block):
 
 
     def to_checkpoint(self, prefix, recordings=False):
-        """Serialize PinkNoise state including algorithm state."""
+        """Serialize PinkNoise state including algorithm state and the
+        state of the random number generator."""
         json_data, npz_data = super().to_checkpoint(prefix, recordings=recordings)
         json_data["n_samples"] = self.n_samples
         json_data["_current_sample"] = float(self._current_sample)
+        json_data["rng_state"] = self._rng.bit_generator.state
         npz_data[f"{prefix}/octave_values"] = self.octave_values
         return json_data, npz_data
 
 
     def load_checkpoint(self, prefix, json_data, npz):
-        """Restore PinkNoise state including algorithm state."""
+        """Restore PinkNoise state including algorithm state and the
+        state of the random number generator."""
         super().load_checkpoint(prefix, json_data, npz)
         self.n_samples = json_data.get("n_samples", 0)
         self._current_sample = json_data.get("_current_sample", 0.0)
+        if "rng_state" in json_data:
+            self._rng.bit_generator.state = json_data["rng_state"]
         if f"{prefix}/octave_values" in npz:
             self.octave_values = npz[f"{prefix}/octave_values"]
