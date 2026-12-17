@@ -1083,6 +1083,24 @@ class TestSimulationAdvanced(unittest.TestCase):
         self.assertAlmostEqual(self.Sim.time, 0.2, 1)
 
 
+    def test_run_realtime_reset_after_run(self):
+        """Test run_realtime with reset is paced from the time of the reset"""
+
+        import time
+
+        self.Sim.run(5.0)
+
+        speed, duration = 2.0, 0.2
+        start = time.perf_counter()
+        for _ in self.Sim.run_realtime(duration=duration, reset=True, speed=speed):
+            pass
+        elapsed = time.perf_counter() - start
+
+        #the last timestep starts when the paced time has passed its start
+        self.assertAlmostEqual(self.Sim.time, duration, 10)
+        self.assertGreaterEqual(elapsed, (duration - self.Sim.dt) / speed)
+
+
 class TestSimulationRuntimeMutation(unittest.TestCase):
     """Test runtime mutation of simulation components (add/remove blocks,
     connections, events) and lazy graph rebuild via _graph_dirty flag."""

@@ -625,11 +625,21 @@ class Subsystem(Block):
         -------
         A, B, C, D : np.ndarray
             local state space model of the subsystem, see 'to_statespace'
+
+        Raises
+        ------
+        LinearizationError
+            if an internal block has no valid linear model in this operating 
+            point, no internal block is linearized then
         """
+
+        #the linear model first, it raises before any internal block is switched
+        model = self.to_statespace(t)
+
         for block in self.blocks:
             block.linearize(t)
 
-        return self.to_statespace(t)
+        return model
 
 
     def delinearize(self):

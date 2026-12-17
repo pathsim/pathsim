@@ -573,7 +573,7 @@ class TestPulseSource(unittest.TestCase):
 
     def test_waveform(self):
         """simulated pulse train against the periodic trapezoid, also for 
-        delays beyond one period and negative delays"""
+        delays beyond one period, negative delays and a negative amplitude"""
 
         T, t_rise, t_fall, duty = 1.0, 0.1, 0.2, 0.4
         t_edges = np.cumsum([0.0, t_rise, T*duty, t_fall])
@@ -587,8 +587,11 @@ class TestPulseSource(unittest.TestCase):
             if s < t_edges[3]: return 1.0 - (s - t_edges[2]) / t_fall
             return 0.0
 
-        for tau in [0.0, 0.25, 1.3, -0.3, -0.45, -1.7]:
-            P = PulseSource(T=T, t_rise=t_rise, t_fall=t_fall, tau=tau, duty=duty)
+        for amplitude, tau in [
+            (1.0, 0.0), (1.0, 0.25), (1.0, 1.3), (1.0, -0.3), (1.0, -0.45), 
+            (1.0, -1.7), (-2.0, 0.0), (-2.0, -0.3)
+            ]:
+            P = PulseSource(amplitude=amplitude, T=T, t_rise=t_rise, t_fall=t_fall, tau=tau, duty=duty)
             S = Scope()
             sim = Simulation([P, S], [Connection(P, S)], dt=0.01, log=False)
             sim.run(3.0)
@@ -598,7 +601,7 @@ class TestPulseSource(unittest.TestCase):
             for t, _y in zip(time, y):
                 s = (t - tau) % T
                 if np.min(np.abs(s - np.r_[t_edges, T])) > 1e-9:
-                    self.assertAlmostEqual(_y, ref(t, tau), places=8, msg=f"tau={tau}, t={t}")
+                    self.assertAlmostEqual(_y, amplitude*ref(t, tau), places=8, msg=f"amplitude={amplitude}, tau={tau}, t={t}")
 
 
 

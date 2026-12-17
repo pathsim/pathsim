@@ -52,7 +52,7 @@ from .blocks.lti import StateSpace
 from .events._event import Event
 
 from .connection import Connection
-from .exceptions import StopSimulation, ConvergenceError, TimestepError
+from .exceptions import StopSimulation, ConvergenceError, TimestepError, LinearizationError
 
 
 # TRANSIENT SIMULATION CLASS ============================================================
@@ -937,14 +937,25 @@ class Simulation:
         to get the blocks into the current simulation state. 
         This is only really relevant if no solving attempt has been 
         happened before.
+
+        Raises
+        ------
+        LinearizationError
+            if a block has no valid linear model in this operating point,
+            the blocks that were linearized before it are reverted then
         """
         #evaluate system function at current time
         self._update(self.time)
 
         #linearize all internal blocks and time it
         with Timer(verbose=False) as T:
-            for block in self.blocks:
-                block.linearize(self.time)
+            try:
+                for block in self.blocks:
+                    block.linearize(self.time)
+            except LinearizationError:
+                for block in self.blocks:
+                    block.delinearize()
+                raise
 
         self.logger.info(f"LINEARIZED (runtime: {T})")
 
@@ -2540,6 +2551,11 @@ class Simulation:
             log=self.log
             )
 
+        #reset before the start of the pacing is taken, so that 
+        #the pacing starts at the time of the reset
+        if reset:
+            self.reset()
+
         #realtime timing setup
         tick_interval = 1.0 / tickrate
         last_tick = time.perf_counter()
@@ -2550,7 +2566,7 @@ class Simulation:
         with tracker:
 
             #create the core simulation loop generator
-            loop = self._run_loop(duration, reset, adaptive, tracker=tracker)
+            loop = self._run_loop(duration, False, adaptive, tracker=tracker)
 
             #realtime pacing loop
             while self._active:
