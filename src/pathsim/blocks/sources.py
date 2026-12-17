@@ -941,15 +941,16 @@ class PulseSource(Block):
             evaluation time
         """
 
-        #calculate output based on phase
+        #calculate output based on phase, the edges interpolate the 
+        #fraction of the amplitude, which holds for either sign of it
         if self._phase == 'rising':
-            _val = self.amplitude * (t - self._phase_start_time) / self.t_rise
-            self.outputs[0] = np.clip(_val, 0.0, self.amplitude)
+            _frac = (t - self._phase_start_time) / self.t_rise
+            self.outputs[0] = self.amplitude * np.clip(_frac, 0.0, 1.0)
         elif self._phase == 'high':
             self.outputs[0] = self.amplitude
         elif self._phase == 'falling':
-            _val = self.amplitude * (1.0 - (t - self._phase_start_time) / self.t_fall)
-            self.outputs[0] = np.clip(_val, 0.0, self.amplitude)
+            _frac = 1.0 - (t - self._phase_start_time) / self.t_fall
+            self.outputs[0] = self.amplitude * np.clip(_frac, 0.0, 1.0)
         elif self._phase == 'low':
             self.outputs[0] = 0.0
 
