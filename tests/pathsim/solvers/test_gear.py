@@ -12,6 +12,8 @@
 import unittest
 import numpy as np
 
+from collections import deque
+
 from pathsim.solvers.gear import *
 
 from tests.pathsim.solvers._referenceproblems import PROBLEMS
@@ -108,6 +110,49 @@ class TestComputeBDFCoefficients(unittest.TestCase):
         self.assertAlmostEqual(_F, F, 7)
         for _k, k in zip(_K, K[::-1]):
             self.assertAlmostEqual(_k, k, 7)
+
+
+class TestComputeBDFStabilityLimit(unittest.TestCase):
+    """
+    Test the limit on the growth of the timestep from 
+    the zero-stability of the variable timestep BDFs
+    """
+
+    def test_order_1(self):
+
+        #euler backward is a one step method, any growth is stable
+        self.assertEqual(compute_bdf_stability_limit(1), np.inf)
+
+
+    def test_order_2(self):
+
+        #closed form limit of the 2nd order formula
+        self.assertAlmostEqual(compute_bdf_stability_limit(2), 1 + np.sqrt(2), 12)
+
+
+    def test_order_3(self):
+
+        #closed form limit of the 3rd order formula (golden ratio)
+        self.assertAlmostEqual(compute_bdf_stability_limit(3), (1 + np.sqrt(5))/2, 12)
+
+
+    def test_recurrence(self):
+
+        #the formula propagates x' = 0 from a perturbed history, on timesteps 
+        #that grow by a ratio below the limit the perturbation of consecutive 
+        #solutions decays and on timesteps that grow by a ratio above it grows
+        for n in range(2, 7):
+            for factor, compare in [(0.95, self.assertLess), (1.05, self.assertGreater)]:
+                with self.subTest(n=n, factor=factor):
+
+                    ratio = factor * compute_bdf_stability_limit(n)
+                    _, K = compute_bdf_coefficients(n, ratio ** -np.arange(n, dtype=float))
+
+                    history = deque([1.0] + [0.0]*(n-1), maxlen=n)
+                    for _ in range(100):
+                        history.appendleft(sum(k*x for k, x in zip(K, history)))
+
+                    compare(abs(history[0] - history[1]), 1.0)
 
 
 # TESTS FOR SPECIFIC GEAR TYPE SOLVERS =================================================
@@ -717,6 +762,37 @@ class TestGEAR52A(unittest.TestCase):
                 self.assertLess(err, solver.tolerance_lte_abs*10)
 
 
+
+class TestGEARTimestepGrowth(unittest.TestCase):
+    """
+    Test the limit on the growth of the timestep of the GEAR-type solvers
+    """
+
+    def test_growth(self):
+
+        #the solution of x' = 1 has no truncation error, so the timestep 
+        #grows as fast as the solver allows, which is the stability limit 
+        #of the formula of the next timestep, also during the startup
+        for Solver in [GEAR21, GEAR32, GEAR43, GEAR54, GEAR52A]:
+
+            with self.subTest(Solver.__name__):
+
+                solver = Solver(0.0)
+
+                time, dt = 0.0, 1e-6
+                for _ in range(20):
+
+                    success, _, scale = solver.integrate_singlestep(
+                        lambda x, t: 1.0, 
+                        lambda x, t: 0.0, 
+                        time, 
+                        dt
+                        )
+
+                    self.assertTrue(success)
+                    self.assertEqual(scale, compute_bdf_stability_limit(solver.n))
+
+                    time, dt = time + dt, scale*dt
 
 
 # RUN TESTS LOCALLY ====================================================================

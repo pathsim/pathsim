@@ -10,6 +10,9 @@
 import numpy as np
 
 from collections import deque
+from functools import lru_cache
+
+from scipy.optimize import brentq
 
 from ._solver import ImplicitSolver
 from .esdirk32 import ESDIRK32
@@ -79,6 +82,52 @@ def compute_bdf_coefficients(order, timesteps):
     return 1 / alphas[0], -alphas[1:] / alphas[0]
 
 
+@lru_cache(maxsize=None)
+def compute_bdf_stability_limit(order):
+    """Computes the largest ratio of consecutive timesteps for which the
+    variable timestep backward differentiation formula of a given order
+    is zero-stable when every timestep grows by this ratio.
+
+    On such a grid the coefficients are the same at every timestep and
+    the formula is zero-stable while the roots of its characteristic
+    polynomial, apart from the root at one, stay within the unit circle.
+    The limit is the ratio that puts the largest of them onto the circle,
+    which is :math:`1 + \\sqrt{2}` for the 2nd order formula and the
+    golden ratio for the 3rd order formula.
+
+    Parameters
+    ----------
+    order : int
+        order of the integration scheme
+
+    Returns
+    -------
+    ratio : float
+        largest stable ratio of consecutive timesteps
+    """
+
+    #one step methods have no parasitic roots
+    if order < 2:
+        return np.inf
+
+    def growth(ratio):
+
+        #coefficients for timesteps that grow by 'ratio' (h_{n-j}; j=0,...,order-1)
+        _, alpha = compute_bdf_coefficients(order, ratio ** -np.arange(order, dtype=float))
+
+        #characteristic polynomial without the root at one (consistency)
+        parasitic, _ = np.polydiv([1.0, *-alpha], [1.0, -1.0])
+
+        return np.max(np.abs(np.roots(parasitic))) - 1.0
+
+    #bracket the limit, starting from constant timesteps
+    lower, upper = 1.0, 2.0
+    while growth(upper) < 0.0:
+        lower, upper = upper, 2.0 * upper
+
+    return brentq(growth, lower, upper)
+
+
 # BASE GEAR SOLVER =====================================================================
 
 class GEAR(ImplicitSolver):
@@ -90,6 +139,9 @@ class GEAR(ImplicitSolver):
 
     The adaptive timestep BDF coefficients are dynamically computed at the 
     beginning of each timestep from the buffered previous timsteps.
+
+    The timestep grows from one step to the next by at most the ratio up
+    to which the formula of the current order is zero-stable.
 
     An event restarts the history with the startup method, because the
     solution before the event does not continue after it.
@@ -343,6 +395,21 @@ class GEAR(ImplicitSolver):
 
     # methods for adaptive timestep solvers --------------------------------------------
 
+    @property
+    def scale_max(self):
+        """Largest rescale factor of the timestep. The timesteps in the
+        history enter the coefficients, so the growth of the timestep is
+        limited by the zero-stability of the formula of the current order,
+        see 'compute_bdf_stability_limit'.
+
+        Returns
+        -------
+        scale : float
+            max allowed timestep rescale factor
+        """
+        return min(SOL_SCALE_MAX, compute_bdf_stability_limit(self.n))
+
+
     def revert(self):
         """Revert integration engine to previous timestep, this is only 
         relevant for adaptive methods where the simulation timestep 'dt' 
@@ -398,7 +465,7 @@ class GEAR(ImplicitSolver):
         timestep_rescale = self.beta / error_norm ** (1/self.n)
 
         #clip the rescale factor to a reasonable range
-        timestep_rescale = np.clip(timestep_rescale, SOL_SCALE_MIN, SOL_SCALE_MAX)
+        timestep_rescale = np.clip(timestep_rescale, SOL_SCALE_MIN, self.scale_max)
 
         return success, error_norm, timestep_rescale
 
@@ -471,6 +538,38 @@ class GEAR(ImplicitSolver):
         return err
 
 
+    def _step_startup(self, f, dt):
+        """Finalizes the timestep with the startup method while the history
+        is too short. These timesteps fill the history, so their growth is
+        limited as for the multistep formula itself, see 'scale_max'.
+
+        Parameters
+        ----------
+        f : array_like
+            evaluation of function
+        dt : float 
+            integration timestep
+
+        Returns 
+        -------
+        success : bool
+            True if the timestep was successful
+        error : float
+            estimated error of the internal error controller
+        scale : float | None
+            estimated timestep rescale factor for error control,
+            None for the intermediate stages of the startup method
+        """
+        success, error_norm, timestep_rescale = self.startup.step(f, dt)
+        self.x = self.startup.get()
+
+        #no rescale before the final stage of the startup method
+        if timestep_rescale is None:
+            return success, error_norm, None
+
+        return success, error_norm, min(timestep_rescale, self.scale_max)
+
+
     def step(self, f, dt):
         """Finalizes the timestep by resetting the solver for the implicit 
         update equation and computing the lower order estimate of the 
@@ -495,9 +594,7 @@ class GEAR(ImplicitSolver):
 
         #not enough history for full order -> step with startup method
         if self._needs_startup:
-            suc, err, scl = self.startup.step(f, dt)
-            self.x = self.startup.get()
-            return suc, err, scl
+            return self._step_startup(f, dt)
 
         #estimate truncation error from lower order solution
         tr = self.x - self.F[self.m] * dt * f
@@ -789,9 +886,6 @@ class GEAR52A(GEAR):
         #compute timestep scale factor using accuracy order of truncation error
         timestep_rescale = self.beta / error_norm_m ** (1/self.n)  
 
-        #clip the rescale factor to a reasonable range
-        timestep_rescale = np.clip(timestep_rescale, SOL_SCALE_MIN, SOL_SCALE_MAX)
-
         #decrease the order if smaller order is more accurate (stability)
         if error_norm_m < error_norm_p:
             self.n = max(self.n-1, self.n_min)
@@ -799,6 +893,9 @@ class GEAR52A(GEAR):
         #increase the order if larger order is more accurate (accuracy -> larger steps)
         else:
             self.n = min(self.n+1, self.n_max)
+
+        #clip the rescale factor to a reasonable range (for the order of the next step)
+        timestep_rescale = np.clip(timestep_rescale, SOL_SCALE_MIN, self.scale_max)
 
         return success, error_norm_p, timestep_rescale
 
@@ -831,9 +928,7 @@ class GEAR52A(GEAR):
 
         #not enough history for full order -> step with startup method
         if self._needs_startup:
-            suc, err, scl = self.startup.step(f, dt)
-            self.x = self.startup.get()
-            return suc, err, scl
+            return self._step_startup(f, dt)
 
         #lower and higher order
         n_m, n_p = self.n - 1, self.n + 1 
