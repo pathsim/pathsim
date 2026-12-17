@@ -1682,3 +1682,37 @@ class TestSimulationMinimumTimestep(unittest.TestCase):
         (t_evt,) = list(evt)
         self.assertGreater(t_evt, t_jump)
         self.assertLessEqual(t_evt, t_jump + dt_min)
+
+    def test_event_at_spacing_is_resolved(self):
+        """the timesteps that approach a crossing from before it end at the
+        spacing of the floating point numbers at the time, which is larger
+        than the default 'dt_min' from 't = 1' on, and the crossing is
+        resolved at the end of the timestep at the spacing"""
+
+        src = Source(lambda t: np.sin(2*np.pi*t))
+        evt = ZeroCrossing(func_evt=lambda t: src.outputs[0] - 0.3)
+        Sim = Simulation([src], [], [evt], Solver=RKCK54, dt=1e-2, log=False)
+        self._run(Sim, 3.0)
+
+        self.assertAlmostEqual(Sim.time, 3.0)
+        t_evts = list(evt)
+        self.assertEqual(len(t_evts), 6)
+        for t_evt in t_evts:
+            self.assertLessEqual(abs(np.sin(2*np.pi*t_evt) - 0.3), evt.tolerance)
+
+    def test_error_control_rejects_spacing(self):
+        """without 'dt_min', the run ends when the error control rejects the
+        timestep at the spacing of the floating point numbers at the time"""
+
+        Sim, ode = self._stiff(dt_min=0.0)
+
+        #the spacing at 't0' is above the stability limit
+        t0 = 1e13
+        Sim.reset(time=t0)
+
+        with self.assertRaises(TimestepError) as ctx:
+            self._run(Sim, 1.0)
+
+        self.assertEqual(list(ctx.exception.errors), [ode])
+        self.assertEqual(Sim.time, t0)
+        self.assertEqual(ode.state, 1.0)

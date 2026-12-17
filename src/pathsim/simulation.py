@@ -129,8 +129,10 @@ class Simulation:
     dt_min : float
         lower bound for transient simulation timestep, 
         default see ´SIM_TIMESTEP_MIN´ in ´_constants.py´;
-        an adaptive timestep at 'dt_min' that the error control rejects
-        raises 'TimestepError', one whose implicit solve does not converge
+        the minimum adaptive timestep is the larger one of 'dt_min' and
+        the spacing of the floating point numbers at the time, a timestep
+        at this minimum that the error control rejects raises
+        'TimestepError', one whose implicit solve does not converge
         raises 'ConvergenceError', and an event within it is resolved at
         its end
     dt_max : float
@@ -1876,6 +1878,24 @@ class Simulation:
         return self._step_tracker.success, self._step_tracker.max_error, self._step_tracker.scale
 
 
+    def _dt_min_at(self, t):
+        """Minimum adaptive timestep at time 't', the larger one of 'dt_min'
+        and the spacing of the floating point numbers at 't'. A timestep
+        below the spacing does not advance the time.
+
+        Parameters
+        ----------
+        t : float
+            time at the start of the timestep
+
+        Returns
+        -------
+        float
+            minimum timestep
+        """
+        return max(self.dt_min, np.spacing(abs(t)))
+
+
     def _step_error(self, t, dt):
         """Error of an adaptive timestep that the error control rejects at the
         minimum timestep, with the scaled local truncation error of the blocks
@@ -1901,7 +1921,7 @@ class Simulation:
             }
         details = [f"  {block.__class__.__name__}: {err:.2e}" for block, err in errors.items()]
         error = TimestepError(
-            "TRANSIENT -> FAILED at t={:.6e}, the error control rejects the timestep dt_min={:.2e}, "
+            "TRANSIENT -> FAILED at t={:.6e}, the error control rejects the minimum timestep dt={:.2e}, "
             "scaled local truncation errors:\n{}".format(
                 t, dt, "\n".join(details)),
             errors
@@ -2027,7 +2047,9 @@ class Simulation:
         - Implicit solvers: Uses `_solve()` for implicit update equation
         - Adaptive solvers (with adaptive=True): Reverts timestep if error too large,
           implicit solve not converged or event not close. A timestep at or below
-          'dt_min' is not reverted for an event, the event is resolved at its end.
+          the minimum timestep, the larger one of 'dt_min' and the spacing of the
+          floating point numbers at the time, is not reverted for an event, the
+          event is resolved at its end.
           If it fails for the error or the implicit solve, it raises
           'TimestepError' or 'ConvergenceError'
         - Fixed solvers (or adaptive=False): Always completes timestep, resolves
@@ -2081,7 +2103,7 @@ class Simulation:
             dt = self.dt
 
         #an adaptive timestep at the minimum has no smaller one to retry with
-        is_final = is_adaptive and dt <= self.dt_min
+        is_final = is_adaptive and dt <= self._dt_min_at(self.time)
 
         #buffer events and dynamic blocks before timestep
         self._buffer(self.time, dt)
@@ -2103,7 +2125,7 @@ class Simulation:
                             #the analysis of the solve at its last iterate
                             error = self._solve_error(
                                 "TRANSIENT -> FAILED at t={:.6e}, the implicit solve does not converge "
-                                "at dt_min={:.2e} (iters: {})".format(self.time, dt, solver_its),
+                                "at the minimum timestep dt={:.2e} (iters: {})".format(self.time, dt, solver_its),
                                 time_stage, dt
                                 )
                             self._revert(self.time)
@@ -2349,7 +2371,7 @@ class Simulation:
                     _dt = end_time - self.time
 
                 #apply bounds to timestep after rescale
-                _dt = np.clip(_dt, self.dt_min, self.dt_max)
+                _dt = np.clip(_dt, self._dt_min_at(self.time), self.dt_max)
 
             #compute simulation progress
             progress = np.clip((self.time - start_time) / duration, 0.0, 1.0)
