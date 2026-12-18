@@ -2131,100 +2131,113 @@ class Simulation:
         #buffer events and dynamic blocks before timestep
         self._buffer(self.time, dt)
 
-        #solver stages iteration (skip if no dynamic blocks)
-        if self._blocks_dyn:
-            for time_stage in self.engine.stages(self.time, dt):
+        #a stop in a stage leaves the system at the start of the timestep
+        try:
+            #solver stages iteration (skip if no dynamic blocks)
+            if self._blocks_dyn:
+                for time_stage in self.engine.stages(self.time, dt):
 
-                if is_implicit:
-                    #implicit: solve update equation (contains _update internally)
-                    success, evals, solver_its = self._solve(time_stage, dt)
-                    total_evals += evals
-                    total_solver_its += solver_its
+                    if is_implicit:
+                        #implicit: solve update equation (contains _update internally)
+                        success, evals, solver_its = self._solve(time_stage, dt)
+                        total_evals += evals
+                        total_solver_its += solver_its
 
-                    #implicit solver didn't converge
-                    if not success:
+                        #implicit solver didn't converge
+                        if not success:
+                            if is_final:
+                                #no smaller timestep to retry with: error with
+                                #the analysis of the solve at its last iterate
+                                error = self._solve_error(
+                                    "TRANSIENT -> FAILED at t={:.6e}, the implicit solve does not converge "
+                                    "at the minimum timestep dt={:.2e} (iters: {})".format(self.time, dt, solver_its),
+                                    time_stage, dt
+                                    )
+                                self._revert(self.time)
+                                raise error
+                            elif is_adaptive:
+                                #adaptive stepping: a non-converged solve is
+                                #the expected signal to halve the step and
+                                #retry. revert silently — same handling as the
+                                #LTE failure below. residuals stay available
+                                #via self._solve_tracker for diagnostics.
+                                self._revert(self.time)
+                                return False, 0.0, 0.5, total_evals + 1, total_solver_its
+                            else:
+                                #fixed-step: user has no recovery path, log it
+                                #with the observed contraction rates of the solve
+                                details = self._solve_tracker.details(lambda b: b.__class__.__name__)
+                                self.logger.warning(
+                                    "implicit solver not converged at t={:.6f} (iters: {})\n{}".format(
+                                        time_stage, solver_its, "\n".join(details)))
+                    elif self.engine.stage > 0 or self._evaluated != time_stage:
+                        #explicit: evaluate system equation, unless the first
+                        #stage is where the last evaluation still holds
+                        self._update(time_stage)
+                        total_evals += 1
+
+                    #step dynamic blocks, get error estimate
+                    success, error_norm, scale = self._step(time_stage, dt)
+
+                    #adaptive: revert if local truncation error too large,
+                    #error if there is no smaller timestep to retry with
+                    if not success and is_adaptive:
+                        self._revert(self.time)
                         if is_final:
-                            #no smaller timestep to retry with: error with
-                            #the analysis of the solve at its last iterate
-                            error = self._solve_error(
-                                "TRANSIENT -> FAILED at t={:.6e}, the implicit solve does not converge "
-                                "at the minimum timestep dt={:.2e} (iters: {})".format(self.time, dt, solver_its),
-                                time_stage, dt
-                                )
-                            self._revert(self.time)
-                            raise error
-                        elif is_adaptive:
-                            #adaptive stepping: a non-converged solve is
-                            #the expected signal to halve the step and
-                            #retry. revert silently — same handling as the
-                            #LTE failure below. residuals stay available
-                            #via self._solve_tracker for diagnostics.
-                            self._revert(self.time)
-                            return False, 0.0, 0.5, total_evals + 1, total_solver_its
-                        else:
-                            #fixed-step: user has no recovery path, log it
-                            #with the observed contraction rates of the solve
-                            details = self._solve_tracker.details(lambda b: b.__class__.__name__)
-                            self.logger.warning(
-                                "implicit solver not converged at t={:.6f} (iters: {})\n{}".format(
-                                    time_stage, solver_its, "\n".join(details)))
-                elif self.engine.stage > 0 or self._evaluated != time_stage:
-                    #explicit: evaluate system equation, unless the first
-                    #stage is where the last evaluation still holds
-                    self._update(time_stage)
-                    total_evals += 1
-
-                #step dynamic blocks, get error estimate
-                success, error_norm, scale = self._step(time_stage, dt)
-
-                #adaptive: revert if local truncation error too large,
-                #error if there is no smaller timestep to retry with
-                if not success and is_adaptive:
-                    self._revert(self.time)
-                    if is_final:
-                        raise self._step_error(self.time, dt)
-                    return False, error_norm, scale, total_evals + 1, total_solver_its
+                            raise self._step_error(self.time, dt)
+                        return False, error_norm, scale, total_evals + 1, total_solver_its
+        except StopSimulation:
+            self._revert(self.time)
+            raise
 
         #system time after timestep
         time_dt = self.time + dt
 
-        #evaluate system equation before event check
-        self._update(time_dt)
-        total_evals += 1
+        #a stop after the stages leaves the system at the end of the timestep
+        detected_events = []
+        try:
+            #evaluate system equation before event check
+            self._update(time_dt)
+            total_evals += 1
 
-        #handle detected events chronologically
-        detected_events = self._detected_events(time_dt)
-        for event, close, ratio in detected_events:
-            if is_adaptive:
-                #adaptive: only resolve if close enough to event, or if
-                #the timestep cannot get any closer
-                if close or is_final:
-                    event.resolve(time_dt)
+            #handle detected events chronologically
+            detected_events = self._detected_events(time_dt)
+            for event, close, ratio in detected_events:
+                if is_adaptive:
+                    #adaptive: only resolve if close enough to event, or if
+                    #the timestep cannot get any closer
+                    if close or is_final:
+                        event.resolve(time_dt)
+                        self._update(time_dt)
+                        total_evals += 1
+                    else:
+                        #not close: revert and use ratio as rescale
+                        self._revert(self.time)
+                        return False, error_norm, ratio, total_evals + 1, total_solver_its
+                else:
+                    #fixed: resolve at interpolated time within step
+                    event.resolve(self.time + ratio * dt)
                     self._update(time_dt)
                     total_evals += 1
-                else:
-                    #not close: revert and use ratio as rescale
-                    self._revert(self.time)
-                    return False, error_norm, ratio, total_evals + 1, total_solver_its
-            else:
-                #fixed: resolve at interpolated time within step
-                event.resolve(self.time + ratio * dt)
-                self._update(time_dt)
-                total_evals += 1
 
-        #the next timestep starts after the resolved events
-        if detected_events:
-            self._restart()
+            #the next timestep starts after the resolved events
+            if detected_events:
+                self._restart()
 
-        #update diagnostics snapshot for this timestep
-        self._snapshot(time_dt)
+            #update diagnostics snapshot for this timestep
+            self._snapshot(time_dt)
 
-        #the system at the end of the timestep is evaluated, sampling
-        #invalidates it if it changes outputs
-        self._evaluated = time_dt
+            #the system at the end of the timestep is evaluated, sampling
+            #invalidates it if it changes outputs
+            self._evaluated = time_dt
 
-        #sample data after successful timestep
-        self._sample(time_dt, dt)
+            #sample data after successful timestep
+            self._sample(time_dt, dt)
+        except StopSimulation:
+            if detected_events:
+                self._restart()
+            self.time = time_dt
+            raise
 
         #increment global time
         self.time = time_dt
