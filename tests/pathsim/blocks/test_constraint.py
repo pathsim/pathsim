@@ -210,31 +210,21 @@ class TestAlgebraicConstraint(unittest.TestCase):
             sim.run(0.1)
 
 
-    def test_simulation_loop_with_transient_unconverged_solve(self):
-        #the inputs of the iterating loop have no root for the constraint at
-        #first, the loop still ends at a valid one and the run must not raise
-        from pathsim import Simulation, Connection
-        from pathsim.blocks import Constant, Adder, Amplifier
-
-        source, error = Constant(10.0), Adder("+-")
-        root = AlgebraicConstraint(lambda x, u: x**2 - u, x0=1.0)
-        gain = Amplifier(20.0)
-
-        sim = Simulation(
-            blocks=[source, error, root, gain],
-            connections=[
-                Connection(source, error),
-                Connection(error, root),
-                Connection(root, gain),
-                Connection(gain, error[1])
-                ],
-            dt=0.01,
-            log=False
+    def test_transient_unconverged_solve_is_not_checked(self):
+        #the inputs of an iterating loop can have no root for the constraint
+        #before the loop ends at a valid one, only the last solve is checked
+        AC = AlgebraicConstraint(
+            lambda x, u: x - u if u[0] > 0 else x**2 + 1.0, x0=1.0
             )
-        sim.run(0.05)
+        AC.inputs[0] = -1.0
+        AC.update(0)
+        with self.assertRaises(ConvergenceError):
+            AC.sample(0, 0.01)
 
-        s, x = error.outputs[0], root.outputs[0]
-        self.assertAlmostEqual(float(x**2 - s), 0.0, 6)
+        AC.inputs[0] = 4.0
+        AC.update(0)
+        AC.sample(0, 0.01)
+        self.assertAlmostEqual(AC.outputs[0], 4.0, 9)
 
 
 # RUN TESTS LOCALLY ====================================================================
