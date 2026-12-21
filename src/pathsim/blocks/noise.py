@@ -57,6 +57,7 @@ class WhiteNoise(Block):
         self.sampling_period = sampling_period
 
         #random number generator (with optional seed for reproducibility)
+        self.seed = seed
         self._rng = np.random.default_rng(seed)
 
         #current noise sample
@@ -85,6 +86,20 @@ class WhiteNoise(Block):
 
     def __len__(self):
         return 0
+
+
+    def reset(self):
+        """Reset the noise generator state.
+
+        Restarts the random number generator from its seed, so a seeded
+        block produces the same noise sequence after a reset.
+        """
+        super().reset()
+        self._rng = np.random.default_rng(self.seed)
+        self._current_sample = 0.0
+        if self.sampling_period is not None:
+            self._current_sample = self._generate_sample(self.sampling_period)
+            self.outputs[0] = self._current_sample
 
 
     def _generate_sample(self, dt):
@@ -188,6 +203,7 @@ class PinkNoise(Block):
         self.sampling_period = sampling_period
 
         #random number generator (with optional seed)
+        self.seed = seed
         self._rng = np.random.default_rng(seed)
 
         #algorithm state
@@ -225,12 +241,18 @@ class PinkNoise(Block):
     def reset(self):
         """Reset the noise generator state.
 
-        Resets the sample counter and reinitializes all octave values.
+        Restarts the random number generator from its seed, resets the 
+        sample counter and reinitializes all octave values, so a seeded 
+        block produces the same noise sequence after a reset.
         """
         super().reset()
+        self._rng = np.random.default_rng(self.seed)
         self.n_samples = 0
         self.octave_values = self._rng.normal(0, 1, self.num_octaves)
         self._current_sample = 0.0
+        if self.sampling_period is not None:
+            self._current_sample = self._generate_sample(self.sampling_period)
+            self.outputs[0] = self._current_sample
 
 
     def _generate_sample(self, dt):
