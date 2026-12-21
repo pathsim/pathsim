@@ -1430,6 +1430,48 @@ class TestSimulationRuntimeMutation(unittest.TestCase):
         time, data = self.Sco.read()
         self.assertGreater(len(time), 0)
 
+    def test_block_on_during_run_passes_input_through(self):
+        """A block switched on by an event is scheduled with its passthrough"""
+        Src = Source(lambda t: t)
+        Pre = Amplifier(1.0)
+        Amp = Amplifier(1.0)
+        Sco = Scope()
+        Amp.off()
+        E = Schedule(t_start=0.5, t_period=100, func_act=lambda t: Amp.on())
+        Sim = Simulation(
+            [Amp, Sco, Pre, Src],
+            [Connection(Src, Pre), Connection(Pre, Amp), Connection(Amp, Sco)],
+            events=[E],
+            dt=0.1,
+            log=False
+            )
+        Sim.run(1.0)
+
+        t, y = Sco.read()
+        after = t > 0.55
+        self.assertTrue(np.allclose(y[0][after], t[after]))
+
+    def test_block_on_closes_algebraic_loop(self):
+        """Switching on a block that closes a loop makes it an algebraic loop"""
+        #y = 1 + 0.5 y -> y = 2 once the amplifier in the loop is on
+        C = Constant(1.0)
+        Add = Adder()
+        Amp = Amplifier(1.0)
+        Half = Amplifier(0.5)
+        Amp.off()
+        Sim = Simulation(
+            [Amp, Half, Add, C],
+            [Connection(C, Add[0]), Connection(Add, Amp), Connection(Amp, Half), Connection(Half, Add[1])],
+            dt=0.1,
+            log=False
+            )
+        Sim.run(0.2)
+        self.assertEqual(Add.outputs[0], 1.0)
+
+        Amp.on()
+        Sim.run(0.2)
+        self.assertAlmostEqual(Add.outputs[0], 2.0, places=8)
+
 
 class TestSimulationAlgebraicLoop(unittest.TestCase):
     """Regression tests for algebraic-loop port resolution.

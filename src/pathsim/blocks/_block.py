@@ -368,19 +368,37 @@ class Block:
         """Activate the block and all internal events, sets the boolean
         evaluation flag to 'True'.
         """
+        passthrough = len(self)
         self._active = True
         for event in self.events: 
             event.on()
+        self._check_passthrough(passthrough)
 
 
     def off(self):
         """Deactivate the block and all internal events, sets the boolean 
         evaluation flag to 'False'. Also resets the block.
         """
+        passthrough = len(self)
         self._active = False
         for event in self.events: 
             event.off()
         self.reset()  
+        self._check_passthrough(passthrough)
+
+
+    def _check_passthrough(self, passthrough):
+        """Mark a structural change if activating or deactivating the block
+        changed its algebraic passthrough, so that the graphs that schedule
+        it are rebuilt.
+
+        Parameters
+        ----------
+        passthrough : int
+            algebraic passthrough of the block before the change
+        """
+        if len(self) != passthrough:
+            self._structure_changed()
 
 
     def reset(self):
