@@ -47,7 +47,7 @@ from pathsim.events._event import Event
 from pathsim.exceptions import StopSimulation, TimestepError
 from pathsim.events import ZeroCrossing
 from pathsim.blocks import WhiteNoise, Spectrum
-from pathsim.solvers import EUF, EUB, RK4, BDF2, BDF3, GEAR32, GEAR52A, DIRK3, ESDIRK32, ESDIRK43, ESDIRK54, RKCK54
+from pathsim.solvers import RKDP54, EUF, EUB, RK4, BDF2, BDF3, GEAR32, GEAR52A, DIRK3, ESDIRK32, ESDIRK43, ESDIRK54, RKCK54
 
 
 # TESTS ================================================================================
@@ -1030,6 +1030,87 @@ class TestSimulationAdvanced(unittest.TestCase):
         self.assertFalse(self.Sim._active)
         self.assertLess(self.Sim.time, 5.0)
         self.assertGreater(len(results), 0)
+
+
+    def test_stop_simulation_in_event_time_matches_states(self):
+        """StopSimulation of an event action ends the run at the end of the
+        timestep, the time belongs to the states"""
+
+        def stop(t):
+            raise StopSimulation("stop")
+
+        for Solver in [RK4, RKDP54, BDF2]:
+            with self.subTest(solver=Solver.__name__):
+                src, integ = Constant(1.0), Integrator(0.0)
+                sim = Simulation(
+                    blocks=[src, integ],
+                    connections=[Connection(src, integ)],
+                    events=[Schedule(t_start=0.255, func_act=stop)],
+                    dt=0.01, Solver=Solver, log=False
+                    )
+                sim.run(1.0)
+
+                self.assertFalse(sim._active)
+                self.assertLess(sim.time, 1.0)
+
+                #the state of x'=1 from zero is the time
+                self.assertAlmostEqual(float(integ.engine.state[0]), sim.time, 10)
+
+                #a following run continues from the same instant
+                sim.run(0.1)
+                self.assertAlmostEqual(float(integ.engine.state[0]), sim.time, 10)
+
+
+    def test_stop_simulation_in_event_restarts_multistep_solver(self):
+        """An event that changes a state and then stops the simulation
+        restarts the solver, a following run does not use the old history"""
+
+        for Solver in [RK4, BDF2]:
+            with self.subTest(solver=Solver.__name__):
+                src, integ = Constant(1.0), Integrator(0.0)
+
+                def reset_and_stop(t):
+                    integ.engine.set(0.0)
+                    raise StopSimulation("stop")
+
+                sim = Simulation(
+                    blocks=[src, integ],
+                    connections=[Connection(src, integ)],
+                    events=[Schedule(t_start=0.255, func_act=reset_and_stop)],
+                    dt=0.01, Solver=Solver, log=False
+                    )
+                sim.run(1.0)
+                self.assertAlmostEqual(float(np.ravel(integ.engine.state)[0]), 0.0, 10)
+
+                t_stop = sim.time
+                sim.run(0.24)
+                self.assertAlmostEqual(float(np.ravel(integ.engine.state)[0]), sim.time - t_stop, 8)
+
+
+    def test_stop_simulation_in_stage_reverts_to_start(self):
+        """StopSimulation of a block update in a stage ends the run at the
+        start of the timestep with the solvers reverted"""
+
+        for Solver in [RK4, RKDP54]:
+            with self.subTest(solver=Solver.__name__):
+                src, integ = Constant(1.0), Integrator(0.0)
+
+                def guard(x):
+                    if x > 0.2:
+                        raise StopSimulation("stop")
+                    return x
+
+                blk = Function(guard)
+                sim = Simulation(
+                    blocks=[src, integ, blk],
+                    connections=[Connection(src, integ), Connection(integ, blk)],
+                    dt=0.01, Solver=Solver, log=False
+                    )
+                sim.run(1.0)
+
+                self.assertFalse(sim._active)
+                self.assertLess(sim.time, 1.0)
+                self.assertAlmostEqual(float(integ.engine.state[0]), sim.time, 10)
 
 
     def test_stop_simulation_no_exception_normal_run(self):
