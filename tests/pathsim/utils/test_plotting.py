@@ -18,10 +18,20 @@ import matplotlib.pyplot as plt
 
 from matplotlib.backend_bases import FigureManagerBase
 
-from pathsim.utils.plotting import show
+from pathsim._constants import COLORS_ALL
+from pathsim.utils.plotting import DOCS_STYLE, show
 
 
 # TESTS ================================================================================
+
+class TestDocsStyle(unittest.TestCase):
+
+    def test_docs_style(self):
+        """The notebook style uses the same color cycle as PathSim plots."""
+        with plt.style.context(DOCS_STYLE):
+            self.assertEqual(plt.rcParams["axes.prop_cycle"].by_key()["color"], COLORS_ALL)
+            self.assertTrue(plt.rcParams["savefig.transparent"])
+
 
 class TestShow(unittest.TestCase):
     """
