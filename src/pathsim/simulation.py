@@ -1251,7 +1251,10 @@ class Simulation:
 
         #lazy graph rebuild if dirty or a block changed its structure
         if self._graph_dirty or self._structure_version != Block._structure_version:
-            self._assemble_graph()
+            if self._graph_dirty or self.graph._structure_stale:
+                self._assemble_graph()
+            else:
+                self._structure_version = Block._structure_version
 
         try:
             #evaluate DAG
