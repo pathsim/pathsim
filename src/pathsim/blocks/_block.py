@@ -119,6 +119,7 @@ class Block:
     #counter of structural changes of existing blocks, shared by all blocks,
     #see '_structure_changed'
     _structure_version = 0
+    _structure_revision = 0
 
     #blocks with a switching, discontinuous or non deterministic characteristic
     #set this to 'False' and are rejected by 'to_statespace'
@@ -226,10 +227,10 @@ class Block:
         simulation or subsystem, such as a reinitialization that changes its
         registers, ports or algebraic passthrough.
 
-        Simulations and subsystems compare the shared structure version with
-        the one their graph was assembled at and rebuild the graph on the next
-        evaluation, as after adding or removing a block.
+        The shared version signals that graphs need to check their blocks'
+        revisions. Only graphs containing a changed block are rebuilt.
         """
+        self._structure_revision += 1
         Block._structure_version += 1
 
 
@@ -366,21 +367,30 @@ class Block:
 
     def on(self):
         """Activate the block and all internal events, sets the boolean
-        evaluation flag to 'True'.
+        evaluation flag to 'True'. Passthrough is re-evaluated lazily when
+        the graph is rebuilt, after connection ports are resolved.
         """
+        active = self._active
         self._active = True
         for event in self.events: 
             event.on()
+        if self._active != active:
+            self._structure_changed()
 
 
     def off(self):
         """Deactivate the block and all internal events, sets the boolean 
-        evaluation flag to 'False'. Also resets the block.
+        evaluation flag to 'False'. Also resets the block. Passthrough is
+        re-evaluated lazily when the graph is rebuilt.
         """
+        active = self._active
         self._active = False
         for event in self.events: 
             event.off()
         self.reset()  
+        #passthrough may evaluate user functions; defer it to graph assembly
+        if self._active != active:
+            self._structure_changed()
 
 
     def reset(self):

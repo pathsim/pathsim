@@ -422,7 +422,13 @@ class Subsystem(Block):
         """The internal graph needs a rebuild, because blocks or connections
         were added or removed, or a block changed its structure.
         """
-        return self._graph_dirty or self._structure_version != Block._structure_version
+        if self._graph_dirty:
+            return True
+        if self._structure_version != Block._structure_version:
+            if self.graph._structure_stale:
+                return True
+            self._structure_version = Block._structure_version
+        return False
 
 
     # methods for access to metadata --------------------------------------------------------
