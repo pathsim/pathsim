@@ -13,7 +13,10 @@ from pathsim.blocks import (
 )
 from pathsim.blocks.delay import Delay
 from pathsim.blocks.switch import Switch
-from pathsim.blocks.discrete import FIR
+from pathsim.blocks.discrete import (
+    FIR, FirstOrderHold, DiscreteIntegrator, DiscreteDerivative,
+    DiscreteStateSpace, DiscreteTransferFunction, TappedDelay
+)
 from pathsim.blocks.kalman import KalmanFilter
 from pathsim.blocks.noise import WhiteNoise, PinkNoise
 from pathsim.blocks.rng import RandomNumberGenerator
@@ -352,6 +355,48 @@ class TestFIRCheckpoint:
 
         fir.load_checkpoint(prefix, json_data, npz_data)
         assert list(fir._buffer) == buffer_before
+
+
+class TestDiscreteBlockCheckpoint:
+    """Test checkpoints of discrete blocks with internal state."""
+
+    @pytest.mark.parametrize("make_block", [
+        lambda: FirstOrderHold(T=0.1),
+        lambda: DiscreteIntegrator(T=0.1),
+        lambda: DiscreteDerivative(T=0.1),
+        lambda: DiscreteStateSpace(A=[[0.9]], B=[[1.0]], C=[[1.0]], T=0.1),
+        lambda: DiscreteTransferFunction(Num=[1.0], Den=[1.0, -0.5], T=0.1),
+        lambda: TappedDelay(N=3, T=0.1),
+        ], ids=[
+        "FirstOrderHold", "DiscreteIntegrator", "DiscreteDerivative",
+        "DiscreteStateSpace", "DiscreteTransferFunction", "TappedDelay"
+        ])
+    def test_continued_run_reproduces_uninterrupted_run(self, make_block):
+        """A run continued from a checkpoint is the same as the
+        uninterrupted run, the internal state of the block is restored."""
+
+        def build():
+            src, blk, sco = Source(lambda t: np.sin(3*t) + t), make_block(), Scope()
+            conns = [Connection(src, blk)]
+            conns += [Connection(blk[i], sco[i]) for i in range(len(blk.outputs))]
+            sim = Simulation([src, blk, sco], conns, dt=0.01, log=False)
+            return sim, sco
+
+        sim_a, scope_a = build()
+        sim_a.run(1.0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "cp")
+            sim_a.save_checkpoint(path)
+            sim_a.run(1.0)
+
+            sim_b, scope_b = build()
+            sim_b.load_checkpoint(path)
+            sim_b.run(1.0)
+
+        time_a, data_a = scope_a.read()
+        time_b, data_b = scope_b.read()
+        assert np.allclose(time_a, time_b)
+        assert np.allclose(data_a, data_b)
 
 
 class TestKalmanFilterCheckpoint:
