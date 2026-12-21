@@ -1202,6 +1202,41 @@ class TestSimulationRuntimeMutation(unittest.TestCase):
             log=False
         )
 
+    def test_other_simulation_mutation_preserves_nested_graph_inputs(self):
+        from pathsim import Interface, Subsystem
+
+        for depth in (0, 1, 2):
+            with self.subTest(depth=depth):
+                source, amp, scope = Constant(7), Amplifier(1), Scope()
+                connection = Connection(source, amp)
+                blocks = [source, amp]
+                connections = [connection]
+                output = amp
+                for _ in range(depth):
+                    interface = Interface()
+                    subsystem = Subsystem(
+                        [interface, *blocks],
+                        [*connections, Connection(output, interface)]
+                    )
+                    blocks, connections, output = [subsystem], [], subsystem
+                sim = Simulation(
+                    [*blocks, scope], [*connections, Connection(output, scope)],
+                    dt=0.1, log=False
+                )
+                other_source, other_amp = Constant(3), Amplifier(1)
+                other = Simulation(
+                    [other_source, other_amp], [Connection(other_source, other_amp)],
+                    dt=0.1, log=False
+                )
+                sim.run(0.2)
+                connection.off()
+                other_amp.gain = 2
+                sim.run(0.2)
+                other.run(0.2)
+                _, data = scope.read()
+                self.assertTrue(np.all(data[0] == 7))
+                self.assertEqual(other_amp.outputs[0], 6)
+
     def test_graph_dirty_after_add_block(self):
         """Adding a block after init marks graph dirty"""
         self.assertFalse(self.Sim._graph_dirty)

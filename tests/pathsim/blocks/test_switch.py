@@ -141,6 +141,21 @@ class TestSwitch(unittest.TestCase):
         Sim.run(0.2)
         self.assertAlmostEqual(Add.outputs[0], 2.0, places=8)
 
+    def test_detached_select_preserves_other_graph_inputs(self):
+
+        source, amp, scope = Constant(7), Amplifier(1), Scope()
+        connection = Connection(source, amp)
+        sim = Simulation(
+            [source, amp, scope], [connection, Connection(amp, scope)],
+            dt=0.1, log=False
+        )
+        sim.run(0.2)
+        connection.off()
+        Switch().select(0)
+        sim.run(0.2)
+        _, data = scope.read()
+        self.assertTrue(np.all(data[0] == 7))
+
 
 # RUN TESTS LOCALLY ====================================================================
 
