@@ -1202,6 +1202,41 @@ class TestSimulationRuntimeMutation(unittest.TestCase):
             log=False
         )
 
+    def test_other_simulation_mutation_preserves_nested_graph_inputs(self):
+        from pathsim import Interface, Subsystem
+
+        for depth in (0, 1, 2):
+            with self.subTest(depth=depth):
+                source, amp, scope = Constant(7), Amplifier(1), Scope()
+                connection = Connection(source, amp)
+                blocks = [source, amp]
+                connections = [connection]
+                output = amp
+                for _ in range(depth):
+                    interface = Interface()
+                    subsystem = Subsystem(
+                        [interface, *blocks],
+                        [*connections, Connection(output, interface)]
+                    )
+                    blocks, connections, output = [subsystem], [], subsystem
+                sim = Simulation(
+                    [*blocks, scope], [*connections, Connection(output, scope)],
+                    dt=0.1, log=False
+                )
+                other_source, other_amp = Constant(3), Amplifier(1)
+                other = Simulation(
+                    [other_source, other_amp], [Connection(other_source, other_amp)],
+                    dt=0.1, log=False
+                )
+                sim.run(0.2)
+                connection.off()
+                other_amp.gain = 2
+                sim.run(0.2)
+                other.run(0.2)
+                _, data = scope.read()
+                self.assertTrue(np.all(data[0] == 7))
+                self.assertEqual(other_amp.outputs[0], 6)
+
     def test_graph_dirty_after_add_block(self):
         """Adding a block after init marks graph dirty"""
         self.assertFalse(self.Sim._graph_dirty)
@@ -1450,6 +1485,39 @@ class TestSimulationRuntimeMutation(unittest.TestCase):
         t, y = Sco.read()
         after = t > 0.55
         self.assertTrue(np.allclose(y[0][after], t[after]))
+
+    def test_detached_off_preserves_other_graph_inputs(self):
+
+        source, amp, scope = Constant(7), Amplifier(1), Scope()
+        connection = Connection(source, amp)
+        sim = Simulation(
+            [source, amp, scope], [connection, Connection(amp, scope)],
+            dt=0.1, log=False
+        )
+        sim.run(0.2)
+        connection.off()
+        Amplifier(1).off()
+        sim.run(0.2)
+        _, data = scope.read()
+        self.assertTrue(np.all(data[0] == 7))
+
+    def test_disabled_dynamical_system_resolves_ports_before_enable(self):
+        from pathsim.blocks import DynamicalSystem
+
+        block = DynamicalSystem(func_alg=lambda x, u, t: u[1])
+        block.off()
+        source, scope = Source(lambda t: t), Scope()
+        sim = Simulation(
+            [scope, block, source],
+            [Connection(source, block[1]), Connection(block, scope)],
+            events=[Schedule(t_start=0.2, t_period=100,
+                             func_act=lambda t: block.on())],
+            dt=0.1, log=False
+        )
+        sim.run(0.4)
+        times, data = scope.read()
+        self.assertTrue(np.all(data[0][times < 0.2] == 0))
+        self.assertTrue(np.allclose(data[0][times >= 0.2], times[times >= 0.2]))
 
     def test_block_on_closes_algebraic_loop(self):
         """Switching on a block that closes a loop makes it an algebraic loop"""
