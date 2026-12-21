@@ -12,7 +12,10 @@
 import unittest
 import numpy as np
 
+from pathsim import Simulation, Connection
+from pathsim.blocks import Source, Constant, Amplifier, Adder, Scope
 from pathsim.blocks.switch import Switch
+from pathsim.events import Schedule
 
 
 # TESTS ================================================================================
@@ -93,6 +96,50 @@ class TestSwitch(unittest.TestCase):
         S.update(0)
 
         self.assertEqual(S.outputs[0], 4)
+
+
+    def test_select_during_run_passes_input_through(self):
+
+        #selecting a port during a run makes the switch a passthrough, the
+        #graph has to follow, otherwise the output lags the input by a step
+        Src = Source(lambda t: t)
+        A = Amplifier(1.0)
+        S = Switch()
+        Sco = Scope()
+        E = Schedule(t_start=0.5, t_period=100, func_act=lambda t: S.select(0))
+        Sim = Simulation(
+            [S, Sco, A, Src],
+            [Connection(Src, A), Connection(A, S), Connection(S, Sco)],
+            events=[E],
+            dt=0.1,
+            log=False
+            )
+        Sim.run(1.0)
+
+        t, y = Sco.read()
+        after = t > 0.55
+        self.assertTrue(np.allclose(y[0][after], t[after]))
+
+
+    def test_select_closes_algebraic_loop(self):
+
+        #y = 1 + 0.5 y through the switch -> y = 2 once the port is selected
+        C = Constant(1.0)
+        Add = Adder()
+        A = Amplifier(0.5)
+        S = Switch()
+        Sim = Simulation(
+            [S, A, Add, C],
+            [Connection(C, Add[0]), Connection(Add, S), Connection(S, A), Connection(A, Add[1])],
+            dt=0.1,
+            log=False
+            )
+        Sim.run(0.2)
+        self.assertEqual(Add.outputs[0], 1.0)
+
+        S.select(0)
+        Sim.run(0.2)
+        self.assertAlmostEqual(Add.outputs[0], 2.0, places=8)
 
 
 # RUN TESTS LOCALLY ====================================================================
