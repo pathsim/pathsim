@@ -11,9 +11,10 @@ import unittest
 import numpy as np
 
 from pathsim import Simulation, Connection
-from pathsim.blocks import Constant, Scope
+from pathsim.blocks import Constant, Scope, StepSource
 from pathsim.blocks.relay import Relay
 from pathsim.events.zerocrossing import ZeroCrossingUp, ZeroCrossingDown
+from pathsim.exceptions import ConvergenceError
 
 
 # TESTS ================================================================================
@@ -183,6 +184,23 @@ class TestRelay(unittest.TestCase):
         Sim.run(1)
         self.assertEqual(R.outputs[0], 0.0)
 
+    def test_initial_step_propagates_through_relays(self):
+
+        for count in (1, 2):
+            with self.subTest(count=count):
+                source = StepSource(amplitude=5, tau=0)
+                relays = [Relay() for _ in range(count)]
+                scope = Scope()
+                chain = [source, *relays, scope]
+                sim = Simulation(
+                    list(reversed(chain)),
+                    [Connection(a, b) for a, b in zip(chain, chain[1:])],
+                    dt=0.1, log=False
+                )
+                sim.run(0.3)
+                _, data = scope.read()
+                self.assertTrue(np.all(data[0] == 1.0))
+
 
     def test_start_event_not_detected_during_run(self):
 
@@ -192,6 +210,14 @@ class TestRelay(unittest.TestCase):
         Sim = Simulation([C, R], [Connection(C, R)], dt=0.1, log=False)
         Sim.run(1)
         self.assertEqual(list(R.events[2]), [0.0])
+
+    def test_inconsistent_startup_state_raises(self):
+
+        relay = Relay(value_up=-1, value_down=2)
+        sim = Simulation([relay], [Connection(relay, relay)],
+                         dt=0.1, iterations_max=4, log=False)
+        with self.assertRaisesRegex(ConvergenceError, "startup state"):
+            sim.run(0.3)
 
 
 # RUN TESTS LOCALLY ====================================================================

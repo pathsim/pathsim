@@ -24,6 +24,8 @@ class _RunStart(Event):
     does not take part in locating events during the run.
     """
 
+    run_start = True
+
     def detect(self, t):
         _, _t = self._history
         if t == _t and self.func_evt(t):
@@ -42,9 +44,9 @@ class Relay(Block):
     When input rises above `threshold_up`, output switches to `value_up`.
     When input falls below `threshold_down`, output switches to `value_down`.
 
-    At the start of a run the state follows the input: `value_up` if the input
-    is at or above `threshold_up`, `value_down` if it is at or below
-    `threshold_down`, and the current state (initially `value_down`) if the
+    After initial events propagate at the start of a run, the state follows the
+    input: `value_up` if it is at or above `threshold_up`, `value_down` if it is
+    at or below `threshold_down`, and the current state (initially `value_down`) if the
     input is between the thresholds.
 
     Examples

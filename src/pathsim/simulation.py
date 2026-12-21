@@ -2345,11 +2345,29 @@ class Simulation:
             detected_events = self._detected_events(self.time)
             for event, *_ in detected_events:
 
+                if event.run_start:
+                    continue
+
                 #resolve events directly
                 event.resolve(self.time)
 
                 #evaluate system function again -> propagate event
                 self._update(self.time)
+
+            #settle startup state after initial actions and through cascades
+            for _ in range(self.iterations_max):
+                startup_events = [
+                    event for event in self._get_active_events()
+                    if event.run_start and event.detect(self.time)[0]
+                ]
+                if not startup_events:
+                    break
+                for event in startup_events:
+                    event.resolve(self.time)
+                    self._update(self.time)
+                detected_events.extend(startup_events)
+            else:
+                raise ConvergenceError("Discrete startup state did not converge")
 
             #the first timestep starts after the resolved events
             if detected_events:
