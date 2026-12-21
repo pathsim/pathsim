@@ -931,6 +931,22 @@ class PulseSource(Block):
             super().reset()
             self._start_cycle()
 
+
+    def to_checkpoint(self, prefix, recordings=False):
+        """Serialize the current pulse phase and its start time."""
+        json_data, npz_data = super().to_checkpoint(prefix, recordings=recordings)
+        json_data["pulse_phase"] = self._phase
+        json_data["pulse_phase_start_time"] = float(self._phase_start_time)
+        return json_data, npz_data
+
+
+    def load_checkpoint(self, prefix, json_data, npz):
+        """Restore the current pulse phase and its start time."""
+        super().load_checkpoint(prefix, json_data, npz)
+        if "pulse_phase" in json_data:
+            self._phase = json_data["pulse_phase"]
+            self._phase_start_time = json_data["pulse_phase_start_time"]
+
     def update(self, t):
         """Calculate the pulse output value based on the current phase.
         Performs linear interpolation during 'rising' and 'falling' phases.

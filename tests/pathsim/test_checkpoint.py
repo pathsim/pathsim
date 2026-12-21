@@ -17,6 +17,7 @@ from pathsim.blocks.discrete import FIR
 from pathsim.blocks.kalman import KalmanFilter
 from pathsim.blocks.noise import WhiteNoise, PinkNoise
 from pathsim.blocks.rng import RandomNumberGenerator
+from pathsim.blocks.sources import PulseSource
 
 
 class TestBlockCheckpoint:
@@ -462,6 +463,36 @@ class TestRNGCheckpoint:
 
         rng.load_checkpoint(prefix, json_data, npz_data)
         assert rng._sample == pytest.approx(sample_before)
+
+
+class TestPulseSourceCheckpoint:
+    """Test PulseSource checkpoint."""
+
+    def test_continued_run_reproduces_uninterrupted_run(self):
+        """A pulse train continued from a checkpoint taken during the
+        rising edge is the same as the uninterrupted run."""
+
+        def build():
+            src = PulseSource(T=0.8, t_rise=0.2, t_fall=0.2, duty=0.25, tau=0.1)
+            sco = Scope()
+            sim = Simulation([src, sco], [Connection(src, sco)], dt=0.01, log=False)
+            return sim, sco
+
+        sim_a, scope_a = build()
+        sim_a.run(1.0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "cp")
+            sim_a.save_checkpoint(path)
+            sim_a.run(1.0)
+
+            sim_b, scope_b = build()
+            sim_b.load_checkpoint(path)
+            sim_b.run(1.0)
+
+        time_a, data_a = scope_a.read()
+        time_b, data_b = scope_b.read()
+        assert np.allclose(time_a, time_b)
+        assert np.allclose(data_a, data_b)
 
 
 class TestSubsystemCheckpoint:
