@@ -10,6 +10,8 @@
 import unittest
 import numpy as np
 
+from pathsim import Simulation, Connection
+from pathsim.blocks import Constant, Scope
 from pathsim.blocks.relay import Relay
 from pathsim.events.zerocrossing import ZeroCrossingUp, ZeroCrossingDown
 
@@ -31,7 +33,7 @@ class TestRelay(unittest.TestCase):
         self.assertEqual(R.value_down, 0.0)
 
         #check events are created
-        self.assertEqual(len(R.events), 2)
+        self.assertEqual(len(R.events), 3)
         self.assertIsInstance(R.events[0], ZeroCrossingUp)
         self.assertIsInstance(R.events[1], ZeroCrossingDown)
 
@@ -147,6 +149,49 @@ class TestRelay(unittest.TestCase):
         R = Relay()
         self.assertEqual(R.input_port_labels, {"in": 0})
         self.assertEqual(R.output_port_labels, {"out": 0})
+
+
+    def test_state_at_run_start_follows_input(self):
+
+        #an input that is already past a threshold at the start never crosses
+        #it, the state has to follow it from the start (same as Simulink)
+        for u, expected in [(5.0, 1.0), (1.0, 1.0), (0.5, -1.0), (-3.0, -1.0)]:
+            with self.subTest(u=u):
+                C = Constant(u)
+                R = Relay(threshold_up=1.0, threshold_down=0.0, value_up=1.0, value_down=-1.0)
+                S = Scope()
+                Sim = Simulation([S, R, C], [Connection(C, R), Connection(R, S)], dt=0.1, log=False)
+                Sim.run(1)
+                _, y = S.read()
+                self.assertTrue(np.all(y[0] == expected))
+
+
+    def test_state_between_thresholds_kept_over_runs(self):
+
+        #between the thresholds the relay keeps its state from the last run
+        C = Constant(5.0)
+        R = Relay(threshold_up=1.0, threshold_down=0.0)
+        Sim = Simulation([C, R], [Connection(C, R)], dt=0.1, log=False)
+        Sim.run(1)
+        self.assertEqual(R.outputs[0], 1.0)
+
+        C.value = 0.5
+        Sim.run(1)
+        self.assertEqual(R.outputs[0], 1.0)
+
+        C.value = -1.0
+        Sim.run(1)
+        self.assertEqual(R.outputs[0], 0.0)
+
+
+    def test_start_event_not_detected_during_run(self):
+
+        #only the zero crossings switch the relay during a run
+        C = Constant(5.0)
+        R = Relay(threshold_up=1.0, threshold_down=0.0)
+        Sim = Simulation([C, R], [Connection(C, R)], dt=0.1, log=False)
+        Sim.run(1)
+        self.assertEqual(list(R.events[2]), [0.0])
 
 
 # RUN TESTS LOCALLY ====================================================================

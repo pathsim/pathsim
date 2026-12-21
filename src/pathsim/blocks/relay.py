@@ -11,7 +11,24 @@ import numpy as np
 
 from ._block import Block
 from ..utils.register import Register
+from ..events._event import Event
 from ..events.zerocrossing import ZeroCrossingUp, ZeroCrossingDown
+
+
+# INTERNAL EVENTS =======================================================================
+
+class _RunStart(Event):
+    """Event that can only be detected at the start of a run, where the
+    simulation buffers the events and detects them at the same time. A
+    timestep detects them after the time has advanced, so this event
+    does not take part in locating events during the run.
+    """
+
+    def detect(self, t):
+        _, _t = self._history
+        if t == _t and self.func_evt(t):
+            return True, True, 1.0
+        return False, False, 1.0
 
 
 # MIXED SIGNAL BLOCKS ===================================================================
@@ -24,6 +41,11 @@ class Relay(Block):
     
     When input rises above `threshold_up`, output switches to `value_up`.
     When input falls below `threshold_down`, output switches to `value_down`.
+
+    At the start of a run the state follows the input: `value_up` if the input
+    is at or above `threshold_up`, `value_down` if it is at or below
+    `threshold_down`, and the current state (initially `value_down`) if the
+    input is between the thresholds.
 
     Examples
     --------
@@ -53,8 +75,9 @@ class Relay(Block):
 
     Attributes
     ----------
-    events : list[ZeroCrossingUp, ZeroCrossingDown]
-        internal zero crossing events for relay state transitions
+    events : list[ZeroCrossingUp, ZeroCrossingDown, Event]
+        internal zero crossing events for relay state transitions and an
+        event that sets the state from the input at the start of a run
     """
 
     input_port_labels = {"in":0}
@@ -86,6 +109,19 @@ class Relay(Block):
                 self.outputs[0] = val
             return __set 
 
+        # relay state at the start of a run, the input can already be past
+        # a threshold there, which no zero crossing would detect
+        def _start_value():
+            if self.inputs[0] >= self.threshold_up:
+                return self.value_up
+            if self.inputs[0] <= self.threshold_down:
+                return self.value_down
+            return self.outputs[0]
+        def _start_check(t):
+            return _start_value() != self.outputs[0]
+        def _start_set(t):
+            self.outputs[0] = _start_value()
+
         # internal events for transition detection
         self.events = [
             ZeroCrossingUp(
@@ -95,6 +131,10 @@ class Relay(Block):
             ZeroCrossingDown(
                 func_evt=_check(self.threshold_down),
                 func_act=_set(self.value_down)
+                ),
+            _RunStart(
+                func_evt=_start_check,
+                func_act=_start_set
                 ),
             ]
 
