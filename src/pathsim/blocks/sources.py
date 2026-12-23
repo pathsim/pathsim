@@ -1042,7 +1042,7 @@ class SquareWaveSource(Block):
     frequency : float
         frequency of the square wave signal
     phase : float
-        phase of the square wave signal
+        phase of the square wave signal in degrees, delays the rising edge
 
     Attributes
     ----------
@@ -1067,23 +1067,35 @@ class SquareWaveSource(Block):
         def sqw_down(t):
             self.outputs[0] = -self.amplitude
 
+        #position of the edges in the first period
+        _up, _down = phase/360 % 1, (phase/360 + 0.5) % 1
+
         #internal scheduled events
         self.events = [
             Schedule(
-                t_start=1/frequency * phase/360,
+                t_start=1/frequency * _up,
                 t_period=1/frequency,
                 func_act=sqw_up
                 ),
             Schedule(
-                t_start=1/frequency * (phase/360 + 0.5),
+                t_start=1/frequency * _down,
                 t_period=1/frequency,
                 func_act=sqw_down
                 )
             ]
 
+        #level before the first edge
+        self._start = -amplitude if _up < _down else amplitude
+        self.outputs[0] = self._start
+
     def __len__(self):
         #no algebraic passthrough
         return 0
+
+    def reset(self):
+        """Reset the block and return to the level before the first edge."""
+        super().reset()
+        self.outputs[0] = self._start
 
 
 class StepSource(Block):
