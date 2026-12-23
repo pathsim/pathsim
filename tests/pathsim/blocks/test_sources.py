@@ -690,6 +690,25 @@ class TestSquareWaveSource(unittest.TestCase):
         S = SquareWaveSource()
         self.assertEqual(len(S), 0)
 
+    def test_starts_at_level(self):
+        # The output is always at +-amplitude, also before the first edge
+        for phase, expected in [
+            (0, [2, 2, -2, -2]),
+            (90, [-2, 2, 2, -2]),
+            (180, [-2, -2, 2, 2]),
+            (270, [2, -2, -2, 2]),
+            (-90, [2, -2, -2, 2]),
+            (450, [-2, 2, 2, -2]),
+            ]:
+            S, Sc = SquareWaveSource(amplitude=2, phase=phase), Scope()
+            Sim = Simulation([S, Sc], [Connection(S, Sc)], dt=0.05, log=False)
+
+            for _ in range(2):
+                Sim.run(1, reset=True)
+                time, [y] = Sc.read()
+                for t, value in zip([0.1, 0.4, 0.6, 0.9], expected):
+                    self.assertEqual(y[np.argmin(abs(time - t))], value)
+
 
 class TestStepSource(unittest.TestCase):
     """Test the implementation of the 'StepSource' block class"""
