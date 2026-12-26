@@ -322,6 +322,23 @@ class TestDelayInitialValue(unittest.TestCase):
                 np.testing.assert_array_equal(y[t > 1.05], 5.0)
 
 
+    def test_continuous_first_sample_arrives_at_delay(self):
+
+        source = Source(lambda t: 5.0)
+        delay = Delay(tau=0.5, initial_value=-1.0)
+        scope = Scope()
+        sim = Simulation(
+            [source, delay, scope],
+            [Connection(source, delay), Connection(delay, scope)],
+            dt=0.25, log=False
+            )
+        sim.run(1.0, adaptive=False)
+
+        times, (values,) = scope.read()
+        np.testing.assert_array_equal(times, [0.0, 0.25, 0.5, 0.75, 1.0])
+        np.testing.assert_array_equal(values, [-1.0, -1.0, 5.0, 5.0, 5.0])
+
+
     def test_vector(self):
 
         y0 = np.array([-1.0, 1.0])

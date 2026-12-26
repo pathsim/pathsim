@@ -92,7 +92,7 @@ class TestAdaptiveBuffer(unittest.TestCase):
                 buffer.add(i, i * np.ones_like(y0))
 
                 #initial value until the delayed data arrives
-                expected = y0 if i <= d else (i-d) * np.ones_like(y0)
+                expected = y0 if i < d else (i-d) * np.ones_like(y0)
                 np.testing.assert_array_equal(buffer.get(i), expected)
 
             #clearing restores the initial value

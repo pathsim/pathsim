@@ -93,9 +93,11 @@ class AdaptiveBuffer:
             interpolated value
         """
 
-        #empty or time too small -> return initial value
-        if not self.buffer_t or t <= self.buffer_t[0]:
+        #empty or before the first sample -> return initial value
+        if not self.buffer_t or t < self.buffer_t[0]:
             return self.initial_value
+        if t == self.buffer_t[0]:
+            return self.buffer_v[0]
         
         #requested time too large -> return last value
         if t >= self.buffer_t[-1]:
