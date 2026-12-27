@@ -139,6 +139,53 @@ class TestSparseLinearDAEConstruction(unittest.TestCase):
         for c in (1e-5, 2e-4):
             y = blk._newton_solve(c, r)
             np.testing.assert_allclose((c * J - np.eye(blk.nd)) @ y, r, rtol=1e-10)
+            
+    def test_1d_C_is_row_vector(self):
+        #single output given as a 1D vector, dense or sparse, is a row (1, n)
+        m = sp.eye(2)
+        for C in (np.array([1., 0.]), sp.csr_array(np.array([1., 0.])), [1., 0.]):
+            with self.subTest(C=type(C).__name__):
+                blk = SparseLinearDAE(m, m, m, C=C)
+                self.assertEqual(blk.C.shape, (1, 2))
+                self.assertEqual(blk.ny, 1)
+                self.assertEqual(len(blk.outputs), 1)
+
+    def test_1d_B_is_row_vector(self):
+        #1D input matrix is a row (1, nu), only valid for a single state
+        one = sp.csr_array([[1.0]])
+        blk = SparseLinearDAE(one, one, np.array([2.0, 3.0]))
+        self.assertEqual(blk.B.shape, (1, 2))
+        self.assertEqual((blk.n, blk.nu), (1, 2))
+        self.assertEqual(len(blk.inputs), 2)
+        with self.assertRaises(ValueError):
+            SparseLinearDAE(sp.eye(2), sp.eye(2), np.array([2.0, 3.0]))
+
+    def test_1d_D_is_row_vector(self):
+        #1D feedthrough is a row (1, nu), for a single output
+        S1, S2, B = rc_matrices()
+        C = sp.csr_array([[0., 1., 0.]])
+        blk = SparseLinearDAE(S1, S2, B, C=C, D=np.array([3.0]))
+        ref = SparseLinearDAE(S1, S2, B, C=C, D=sp.csr_array([[3.0]]))
+        self.assertEqual(blk.D.shape, (1, 1))
+        np.testing.assert_allclose(
+            blk._func_alg(np.array([0.5]), np.array([2.0]), 0.0),
+            ref._func_alg(np.array([0.5]), np.array([2.0]), 0.0)
+            )
+
+    def test_1d_matches_2d(self):
+        #a 1D C gives the same system as the explicit row
+        S1, S2, B = rc_matrices()
+        a = SparseLinearDAE(S1, S2, B, C=np.array([0., 1., 0.]))
+        b = SparseLinearDAE(S1, S2, B, C=np.array([[0., 1., 0.]]))
+        for x, y in zip(a.to_statespace(0.0), b.to_statespace(0.0)):
+            np.testing.assert_allclose(x, y)
+
+    def test_1d_wrong_length_raises_value_error(self):
+        m = sp.eye(2)
+        with self.assertRaises(ValueError):
+            SparseLinearDAE(m, m, m, C=np.ones(3))
+        with self.assertRaises(ValueError):
+            SparseLinearDAE(m, m, m, D=np.ones(2))   #(1, 2) but (ny, nu) = (2, 2)
 
 
 class TestSparseLinearDAEResponse(unittest.TestCase):
