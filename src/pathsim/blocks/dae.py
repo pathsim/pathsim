@@ -1039,6 +1039,28 @@ def _diag(values):
     return sp.dia_array((values[None, :], [0]), shape=(values.size, values.size))
 
 
+
+def _as_2d(M):
+    """Convert to a 2D 'csr_array', a 1D input is a row vector.
+
+    Unlike 'csr_matrix', 'csr_array' keeps the rank of the input, so a 1D vector
+    stays 1D (scipy >= 1.13). Sparse matrices always promoted it to a row of shape
+    (1, n), which is kept here for the inputs 'B', 'C' and 'D'.
+
+    Parameters
+    ----------
+    M : array_like, scipy.sparse array or matrix
+        input matrix or vector
+
+    Returns
+    -------
+    M : scipy.sparse.csr_array, shape (m, n)
+        2D sparse array, shape (1, n) for a 1D input of length n
+    """
+    M = sp.csr_array(M, dtype=float)
+    return M.reshape((1, -1)).tocsr() if M.ndim == 1 else M
+
+
 class SparseLinearDAE(Block):
     """Large sparse linear differential-algebraic equation (DAE) system.
 
@@ -1052,7 +1074,8 @@ class SparseLinearDAE(Block):
         \\end{align}
 
     where :math:`S_1`, :math:`S_2`, :math:`B`, :math:`C` and :math:`D` are ``scipy.sparse``
-    arrays (sparse matrices are converted to ``csr_array`` / ``csc_array``) and
+    arrays (sparse matrices are converted to ``csr_array`` / ``csc_array``, and a 1D
+    :math:`B`, :math:`C` or :math:`D` is a row vector of shape ``(1, n)``) and
     :math:`S_2` is generally singular, so the algebraic rows
     (rows without derivatives) are constraints.
 
@@ -1205,17 +1228,17 @@ class SparseLinearDAE(Block):
                 f"S1 and S2 must be square and equally sized but are {S1.shape}, {S2.shape}"
                 )
 
-        B = sp.csr_array(B, dtype=float)
+        B = _as_2d(B)
         if B.shape[0] != n:
             raise ValueError(f"B must have {n} rows but has {B.shape[0]}")
 
-        C = _diag(np.ones(n)).tocsr() if C is None else sp.csr_array(C, dtype=float)
+        C = _diag(np.ones(n)).tocsr() if C is None         else _as_2d(C)
         if C.shape[1] != n:
             raise ValueError(f"C must have {n} columns but has {C.shape[1]}")
 
         self.n, self.nu, self.ny = n, B.shape[1], C.shape[0]
 
-        D = sp.csr_array((self.ny, self.nu)) if D is None else sp.csr_array(D, dtype=float)
+        D = sp.csr_array((self.ny, self.nu)) if D is None         else _as_2d(D)
         if D.shape != (self.ny, self.nu):
             raise ValueError(f"D must have shape {(self.ny, self.nu)} but has {D.shape}")
 
@@ -1320,7 +1343,6 @@ class SparseLinearDAE(Block):
         enforced by a voltage source.
         """
         return int(self._feedthrough) if self._active else 0
-
 
     # sparse solves -------------------------------------------------------------------
 
