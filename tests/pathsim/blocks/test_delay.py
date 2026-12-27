@@ -17,7 +17,7 @@ import numpy as np
 from pathsim.blocks.delay import Delay
 from pathsim.utils.adaptivebuffer import AdaptiveBuffer
 from pathsim import Simulation, Connection
-from pathsim.blocks import Adder, Amplifier, Scope, Source
+from pathsim.blocks import Adder, Amplifier, Constant, Scope, Source
 from pathsim.solvers import EUF, RK4, RKBS32, SSPRK22
 
 from tests.pathsim.blocks._embedding import Embedding
@@ -337,6 +337,25 @@ class TestDelayInitialValue(unittest.TestCase):
         times, (values,) = scope.read()
         np.testing.assert_array_equal(times, [0.0, 0.25, 0.5, 0.75, 1.0])
         np.testing.assert_array_equal(values, [-1.0, -1.0, 5.0, 5.0, 5.0])
+
+
+    def test_first_sample_arrival_for_delay_added_after_start(self):
+
+        source = Constant(5.0)
+        sim = Simulation([source], dt=0.1, log=False)
+        sim.run(0.1, adaptive=False)
+
+        delay = Delay(tau=0.4, initial_value=-1.0)
+        scope = Scope()
+        sim.add_block(delay)
+        sim.add_block(scope)
+        sim.add_connection(Connection(source, delay))
+        sim.add_connection(Connection(delay, scope))
+        sim.run(0.5, adaptive=False)
+
+        times, (values,) = scope.read()
+        np.testing.assert_allclose(times[-3:], [0.4, 0.5, 0.6])
+        np.testing.assert_array_equal(values[-3:], [-1.0, 5.0, 5.0])
 
 
     def test_vector(self):

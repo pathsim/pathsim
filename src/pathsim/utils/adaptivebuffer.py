@@ -121,7 +121,15 @@ class AdaptiveBuffer:
         t : float
             time for lookup with delay
         """
-        return self.interp(t - self.delay)
+        if not self.buffer_t:
+            return self.initial_value
+
+        # Compare in simulation time. Subtracting the delay can round the
+        # first lookup timestamp to just before the first sample.
+        first_time = self.buffer_t[0]
+        if t < first_time + self.delay:
+            return self.initial_value
+        return self.interp(max(first_time, t - self.delay))
 
 
     def clear(self):
