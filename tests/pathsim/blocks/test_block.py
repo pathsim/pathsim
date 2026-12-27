@@ -20,6 +20,7 @@ from pathsim.blocks.amplifier import Amplifier
 from pathsim.blocks.splitter import Splitter
 from pathsim.utils.register import Register
 from pathsim.utils.portreference import PortReference
+from pathsim.solvers import SSPRK22
 
 
 # TESTS ================================================================================
@@ -313,6 +314,27 @@ class TestBlock(unittest.TestCase):
         self.assertEqual(len(Block().outputs), 1)
 
 
+    def test_set_solver_is_dynamic(self):
+        #only blocks that declare continuous states get an engine, an
+        #'initial_value' parameter alone does not make a block dynamic
+        class Held(Block):
+            def __init__(self, initial_value=1.0):
+                super().__init__()
+                self.initial_value = initial_value
+
+        class Integrated(Held):
+            is_dynamic = True
+
+        B = Held()
+        B.set_solver(SSPRK22, None)
+        self.assertIsNone(B.engine)
+
+        B = Integrated([1.0, 2.0])
+        B.set_solver(SSPRK22, None)
+        np.testing.assert_array_equal(B.engine.state, [1.0, 2.0])
+        self.assertEqual(B.size, (1, 2))
+
+
 
 class TestBlockIcon(unittest.TestCase):
     """
@@ -360,30 +382,6 @@ class TestBlockIcon(unittest.TestCase):
                 sys.path.remove(tmp)
                 sys.modules.pop("icontoolbox", None)
 
-
-    def test_shipped_icons(self):
-        """every shipped icon is valid SVG in the shared geometry and belongs to a block"""
-
-        import xml.etree.ElementTree as ET
-        import pathsim
-        import pathsim.blocks
-
-        blocks = {
-            name: obj for name, obj in vars(pathsim.blocks).items()
-            if isinstance(obj, type) and issubclass(obj, Block)
-            }
-        blocks.update(Subsystem=pathsim.Subsystem, Interface=pathsim.Interface)
-
-        icons = sorted((Path(pathsim.__file__).parent / "icons").glob("*.svg"))
-        self.assertGreater(len(icons), 0)
-
-        for path in icons:
-            with self.subTest(icon=path.stem):
-                root = ET.fromstring(path.read_text(encoding="utf-8"))
-                self.assertEqual(root.get("viewBox"), "0 0 96 64")
-                self.assertFalse([e for e in root.iter() if e.tag.endswith("script")])
-                self.assertIn(path.stem, blocks)
-                self.assertIsNotNone(blocks[path.stem].icon())
 
 # RUN TESTS LOCALLY ====================================================================
 

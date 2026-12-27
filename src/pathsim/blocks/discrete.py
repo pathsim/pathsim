@@ -157,6 +157,27 @@ class FirstOrderHold(Block):
         self._n_samples = 0
 
 
+    def to_checkpoint(self, prefix, recordings=False):
+        """Serialize first-order hold state including the last two samples."""
+        json_data, npz_data = super().to_checkpoint(prefix, recordings=recordings)
+        json_data["foh_t_curr"] = float(self._t_curr)
+        json_data["foh_n_samples"] = int(self._n_samples)
+        npz_data[f"{prefix}/foh_u_prev"] = np.atleast_1d(self._u_prev)
+        npz_data[f"{prefix}/foh_u_curr"] = np.atleast_1d(self._u_curr)
+        return json_data, npz_data
+
+
+    def load_checkpoint(self, prefix, json_data, npz):
+        """Restore first-order hold state including the last two samples."""
+        super().load_checkpoint(prefix, json_data, npz)
+        if "foh_t_curr" in json_data:
+            self._t_curr = json_data["foh_t_curr"]
+            self._n_samples = json_data["foh_n_samples"]
+        if f"{prefix}/foh_u_curr" in npz:
+            self._u_prev = np.array(npz[f"{prefix}/foh_u_prev"])
+            self._u_curr = np.array(npz[f"{prefix}/foh_u_curr"])
+
+
     def update(self, t):
         if self._n_samples < 2:
             #not enough history yet, hold last sample
@@ -341,6 +362,20 @@ class DiscreteIntegrator(Block):
         self.outputs.update_from_array(self._state)
 
 
+    def to_checkpoint(self, prefix, recordings=False):
+        """Serialize integrator state."""
+        json_data, npz_data = super().to_checkpoint(prefix, recordings=recordings)
+        npz_data[f"{prefix}/di_state"] = self._state
+        return json_data, npz_data
+
+
+    def load_checkpoint(self, prefix, json_data, npz):
+        """Restore integrator state."""
+        super().load_checkpoint(prefix, json_data, npz)
+        if f"{prefix}/di_state" in npz:
+            self._state = np.array(npz[f"{prefix}/di_state"])
+
+
 # DISCRETE DERIVATIVE ===================================================================
 
 @mutable
@@ -401,6 +436,20 @@ class DiscreteDerivative(Block):
     def reset(self):
         super().reset()
         self._prev = 0.0
+
+
+    def to_checkpoint(self, prefix, recordings=False):
+        """Serialize the previous input sample."""
+        json_data, npz_data = super().to_checkpoint(prefix, recordings=recordings)
+        npz_data[f"{prefix}/dd_prev"] = np.atleast_1d(self._prev)
+        return json_data, npz_data
+
+
+    def load_checkpoint(self, prefix, json_data, npz):
+        """Restore the previous input sample."""
+        super().load_checkpoint(prefix, json_data, npz)
+        if f"{prefix}/dd_prev" in npz:
+            self._prev = np.array(npz[f"{prefix}/dd_prev"])
 
 
 # DISCRETE STATE SPACE ==================================================================
@@ -506,6 +555,20 @@ class DiscreteStateSpace(Block):
         self._x = self.initial_value.copy()
 
 
+    def to_checkpoint(self, prefix, recordings=False):
+        """Serialize discrete state vector."""
+        json_data, npz_data = super().to_checkpoint(prefix, recordings=recordings)
+        npz_data[f"{prefix}/dss_x"] = self._x
+        return json_data, npz_data
+
+
+    def load_checkpoint(self, prefix, json_data, npz):
+        """Restore discrete state vector."""
+        super().load_checkpoint(prefix, json_data, npz)
+        if f"{prefix}/dss_x" in npz:
+            self._x = np.array(npz[f"{prefix}/dss_x"])
+
+
 # DISCRETE TRANSFER FUNCTION ============================================================
 
 @mutable
@@ -607,3 +670,18 @@ class TappedDelay(Block):
     def reset(self):
         super().reset()
         self._buffer = deque([0.0] * self.N, maxlen=self.N)
+
+
+    def to_checkpoint(self, prefix, recordings=False):
+        """Serialize tapped delay line buffer."""
+        json_data, npz_data = super().to_checkpoint(prefix, recordings=recordings)
+        npz_data[f"{prefix}/td_buffer"] = np.array(self._buffer, dtype=float)
+        return json_data, npz_data
+
+
+    def load_checkpoint(self, prefix, json_data, npz):
+        """Restore tapped delay line buffer."""
+        super().load_checkpoint(prefix, json_data, npz)
+        if f"{prefix}/td_buffer" in npz:
+            self._buffer.clear()
+            self._buffer.extend(float(v) for v in npz[f"{prefix}/td_buffer"])

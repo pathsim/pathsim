@@ -10,14 +10,11 @@
 
 # IMPORTS ===============================================================================
 
-import sys
 import inspect
 import numpy as np
 
-from pathlib import Path
-from functools import lru_cache
-
 from ..utils.deprecation import deprecated
+from ..utils.icons import icon
 from ..utils.register import Register
 from ..utils.portreference import PortReference
 from ..optim.operator import DynamicOperator
@@ -103,6 +100,10 @@ class Block:
     linearizable : bool
         class level flag that declares whether the block has a valid linear
         state space model, see 'to_statespace'
+    is_dynamic : bool
+        class level flag that declares whether the block has continuous states
+        that an integration engine integrates from 'initial_value', see 
+        'set_solver'
     port_parameters : tuple[str]
         class level names of the '__init__' parameters the ports depend on,
         such blocks set their port labels in '__init__' before calling
@@ -122,6 +123,10 @@ class Block:
     #blocks with a switching, discontinuous or non deterministic characteristic
     #set this to 'False' and are rejected by 'to_statespace'
     linearizable = True
+
+    #blocks with continuous states set this to 'True', they get an integration
+    #engine that starts from their 'initial_value', see 'set_solver'
+    is_dynamic = False
 
     def __init__(self):
 
@@ -325,17 +330,9 @@ class Block:
 
 
     @classmethod
-    @lru_cache()
     def icon(cls):
-        """SVG icon of the block for graphical editors such as PathView.
-
-        The icon is read from 'icons/<ClassName>.svg' in the top level package
-        that defines the block, so toolboxes ship icons for their blocks by
-        placing them in their own 'icons' directory. Subclasses dont inherit
-        the icon of their parent class.
-
-        Icons use a '0 0 96 64' viewBox and draw with 'currentColor', so the
-        editor sets their color.
+        """SVG icon of the block for graphical editors such as PathView, see
+        :func:`.icons.icon`.
 
         Returns
         -------
@@ -343,14 +340,7 @@ class Block:
             SVG markup of the icon, 'None' if the package has no icon for
             the block
         """
-        package = sys.modules.get(cls.__module__.split(".")[0])
-        path = getattr(package, "__file__", None)
-        if path is None:
-            return None
-        icon_file = Path(path).parent / "icons" / f"{cls.__name__}.svg"
-        if not icon_file.is_file():
-            return None
-        return icon_file.read_text(encoding="utf-8")
+        return icon(cls)
 
 
     # methods for visualization ---------------------------------------------------------
@@ -529,7 +519,16 @@ class Block:
         -------
         A, B, C, D : np.ndarray
             local state space matrices of the block, see 'to_statespace'
+
+        Raises
+        ------
+        LinearizationError
+            if the block has no valid linear model in this operating point,
+            the block is not linearized then
         """
+
+        #the linear model first, a block without one raises before it is switched
+        model = self.to_statespace(t)
 
         #get current state
         u, _, x = self.get_all()
@@ -547,8 +546,7 @@ class Block:
             if self.op_alg: self.op_alg.linearize(x, u, t)
             if self.op_dyn: self.op_dyn.linearize(x, u, t)
 
-        #hand back the linear model the operators just computed
-        return self.to_statespace(t)
+        return model
 
 
     def delinearize(self):
@@ -570,8 +568,8 @@ class Block:
         tolerance if required.
 
         If the block already has an integration engine, it is changed.
-        If the block does not have an 'initial_value' attribute, this method
-        does nothing (block is not dynamic).
+        Blocks without continuous states ('is_dynamic' is 'False') get no 
+        engine.
 
         Parameters
         ----------
@@ -582,8 +580,8 @@ class Block:
         solver_args : dict
             additional args for the solver
         """
-        #only initialize solver if block has initial_value (is dynamic)
-        if not hasattr(self, 'initial_value'):
+        #only blocks with continuous states have an engine
+        if not self.is_dynamic:
             return
 
         #use unified create method - handles both new and existing engine
@@ -597,7 +595,7 @@ class Block:
 
     def revert(self):
         """Revert the block to the state of the previous timestep, if the 
-        block has a solver instance indicated by the 'has_engine' flag.
+        block has an integration engine.
 
         This is required for adaptive solvers to revert the state to the 
         previous timestep.
@@ -618,6 +616,14 @@ class Block:
             integration timestep
         """
         if self.engine: self.engine.buffer(dt)
+
+
+    def restart(self):
+        """Restart the integration engine of the block from its current state
+        at a discontinuity such as an event, if the block has an integration
+        engine. Multistep methods drop the history of past timesteps.
+        """
+        if self.engine: self.engine.restart()
 
 
     # methods for sampling data ---------------------------------------------------------

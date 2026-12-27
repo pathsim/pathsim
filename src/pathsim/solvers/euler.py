@@ -116,6 +116,23 @@ class EUB(ImplicitSolver):
 
     """
 
+    def fixed_point_coefficients(self, dt):
+        """Coefficients of the fixed-point map 'g(x) = x_0 + dt f(x)', see
+        'ImplicitSolver.fixed_point_coefficients'.
+
+        Parameters
+        ----------
+        dt : float
+            integration timestep
+
+        Returns
+        -------
+        a, h : float
+            coefficients of the state and of the right hand side
+        """
+        return 0.0, dt
+
+
     def solve(self, f, J, dt):
         """Solves the implicit update equation 
         using the internal optimizer.
@@ -144,8 +161,9 @@ class EUB(ImplicitSolver):
         #use the numerical jacobian
         if J is not None:
 
-            #optimizer step with block local jacobian
-            self.x, err = self.opt.step(self.x, g, dt * J)
+            #optimizer step with the jacobian of the fixed-point map
+            _, h = self.fixed_point_coefficients(dt)
+            self.x, err = self.opt.step(self.x, g, h * J)
 
         else:
             #optimizer step (pure)

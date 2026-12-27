@@ -37,6 +37,13 @@ class TestNumericalJacobian(unittest.TestCase):
         self.assertAlmostEqual(np.sum(np.abs(num_jac(_f, np.ones(2)) - _df(np.ones(2)))), 0.0, 6)
 
 
+    def test_num_jac_tuple(self):
+
+        #functions may return their values as a tuple
+        def _f(x): return x[0]*x[1], x[0] + x[1]
+        self.assertTrue(np.allclose(num_jac(_f, np.array([2.0, 3.0])), [[3.0, 2.0], [1.0, 1.0]]))
+
+
     def test_num_autojac_scalar(self):
 
         #test scalar case

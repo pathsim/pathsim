@@ -110,16 +110,12 @@ class LUT1D(Function):
         self.points = np.asarray(points).flatten() if points is not None else np.ones(2) 
         self.values = np.asarray(values) if values is not None else np.ones(2)
         
-        # Handle both 1D and 2D values
-        if self.values.ndim == 1:
-            # Single output dimension
-            self.inter = interp1d(self.points, self.values, fill_value=fill_value)
-            def func(*x):
-                return self.inter(x[0])
-        else:
-            # Multiple output dimensions - interpolate each column separately
-            self.inter = interp1d(self.points, self.values, axis=0, fill_value=fill_value)
-            def func(*x):
-                return self.inter(x[0])
+        # Interpolate along the points, each column of 2D values is an output,
+        # values outside the range are the 'fill_value' instead of an error
+        self.inter = interp1d(
+            self.points, self.values, axis=0, fill_value=fill_value, bounds_error=False
+            )
+        def func(*x):
+            return self.inter(x[0])
 
         super().__init__(func=func)

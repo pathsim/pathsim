@@ -19,6 +19,7 @@ from .._constants import (
     SOL_TOLERANCE_LTE_ABS, 
     SOL_TOLERANCE_LTE_REL,
     SOL_TOLERANCE_FPI,
+    SOL_TOLERANCE_FPI_REL,
     SOL_ITERATIONS_MAX
     )
 
@@ -45,6 +46,12 @@ class Solver:
         absolute tolerance for local truncation error (for solvers with error estimate)
     tolerance_lte_rel : float
         relative tolerance for local truncation error (for solvers with error estimate)
+    tolerance_fpi : float
+        absolute tolerance for the Newton correction, or the residual without
+        a Jacobian, of the implicit update equation (for implicit solvers)
+    tolerance_fpi_rel : float
+        relative tolerance for the Newton correction, or the residual without
+        a Jacobian, of the implicit update equation (for implicit solvers)
     parent : None | Solver
         parent solver instance that manages the intermediate stages, stage counter, etc.
 
@@ -69,7 +76,9 @@ class Solver:
         initial_value=0,
         parent=None, 
         tolerance_lte_abs=SOL_TOLERANCE_LTE_ABS, 
-        tolerance_lte_rel=SOL_TOLERANCE_LTE_REL
+        tolerance_lte_rel=SOL_TOLERANCE_LTE_REL,
+        tolerance_fpi=SOL_TOLERANCE_FPI,
+        tolerance_fpi_rel=SOL_TOLERANCE_FPI_REL
         ):
 
         #set state and initial condition (ensure array format for consistency)
@@ -82,6 +91,10 @@ class Solver:
         #tolerances for local truncation error (for adaptive solvers)
         self.tolerance_lte_abs = tolerance_lte_abs
         self.tolerance_lte_rel = tolerance_lte_rel  
+
+        #tolerances for the residual of the implicit update equation (for implicit solvers)
+        self.tolerance_fpi = tolerance_fpi
+        self.tolerance_fpi_rel = tolerance_fpi_rel
 
         #parent solver instance
         self.parent = parent
@@ -107,6 +120,22 @@ class Solver:
 
     def __str__(self):
         return self.__class__.__name__
+
+
+    def tolerances(self):
+        """Tolerances of the solver, used to create another solver with the same tolerances.
+
+        Returns
+        -------
+        tolerances : dict
+            tolerances by their argument names
+        """
+        return {
+            "tolerance_lte_abs": self.tolerance_lte_abs,
+            "tolerance_lte_rel": self.tolerance_lte_rel,
+            "tolerance_fpi": self.tolerance_fpi,
+            "tolerance_fpi_rel": self.tolerance_fpi_rel
+            }
 
 
     def __len__(self):
@@ -265,6 +294,18 @@ class Solver:
         self.history.appendleft(self.x)
 
 
+    def restart(self):
+        """Restart the integration from the current state at a discontinuity,
+        such as an event, where the solution of the past timesteps does not
+        continue into the next timestep.
+
+        Single step methods start every timestep from the current state, so
+        there is nothing to do. Multistep methods override this to drop the
+        history of past timesteps.
+        """
+        pass
+
+
     @classmethod
     def cast(cls, other, parent, **solver_kwargs):
         """Cast the integration engine to the new type and initialize 
@@ -289,14 +330,8 @@ class Solver:
         if not isinstance(other, Solver):
             raise ValueError("'other' must be instance of 'Solver' or child")
 
-        #assemble additional solver kwargs (default)
-        _solver_kwargs = {
-            "tolerance_lte_rel": other.tolerance_lte_rel,
-            "tolerance_lte_abs": other.tolerance_lte_abs
-        }
-
-        #update from casting
-        _solver_kwargs.update(solver_kwargs)
+        #tolerances of the other solver, updated from casting
+        _solver_kwargs = {**other.tolerances(), **solver_kwargs}
 
         #create new solver instance
         engine = cls(
@@ -336,10 +371,7 @@ class Solver:
         """
         if from_engine is not None:
             #inherit tolerances from existing engine if not specified
-            if "tolerance_lte_rel" not in solver_kwargs:
-                solver_kwargs["tolerance_lte_rel"] = from_engine.tolerance_lte_rel
-            if "tolerance_lte_abs" not in solver_kwargs:
-                solver_kwargs["tolerance_lte_abs"] = from_engine.tolerance_lte_abs
+            solver_kwargs = {**from_engine.tolerances(), **solver_kwargs}
 
             #create new solver
             engine = cls(initial_value, parent, **solver_kwargs)
@@ -641,7 +673,11 @@ class ExplicitSolver(Solver):
         time = time_start
 
         #step until duration is reached
-        while time < time_end + dt:
+        while time_end - time > TOLERANCE:
+
+            #shorten the last step to land on the end time
+            if time + dt > time_end:
+                dt = time_end - time
 
             #perform single timestep
             success, _, scale = self.integrate_singlestep(func, time, dt)
@@ -702,8 +738,11 @@ class ImplicitSolver(Solver):
         #intermediate evaluation times for multistage solvers as ratios between [t, t+dt]
         self.eval_stages = [1.0]
 
-        #initialize optimizer for solving implicit update equation (default args)
-        self.opt = NewtonAnderson()
+        #initialize optimizer for solving implicit update equation
+        self.opt = NewtonAnderson(
+            tolerance_abs=self.tolerance_fpi, 
+            tolerance_rel=self.tolerance_fpi_rel
+            )
 
 
     def buffer(self, dt):
@@ -752,6 +791,35 @@ class ImplicitSolver(Solver):
         return 0.0
 
 
+    def fixed_point_coefficients(self, dt):
+        """Coefficients of the fixed-point map of the implicit update equation
+        in the current stage, which is affine in the state and in the right
+        hand side
+
+        .. math::
+
+            g(x) = a x + h f(x) + c
+
+
+        The optimizer receives the Jacobian of 'g', which is 'a I + h J' for the
+        Jacobian 'J' of the right hand side. The convergence analysis of the
+        implicit solve ('optim.convergence') builds on the same coefficients.
+
+        Parameters
+        ----------
+        dt : float
+            integration timestep
+
+        Returns
+        -------
+        a : float
+            coefficient of the state
+        h : float
+            coefficient of the right hand side
+        """
+        raise NotImplementedError
+
+
     # method for direct integration ----------------------------------------------------
 
     def integrate_singlestep(
@@ -760,7 +828,6 @@ class ImplicitSolver(Solver):
         jac,
         time=0.0, 
         dt=SIM_TIMESTEP, 
-        tolerance_fpi=SOL_TOLERANCE_FPI, 
         max_iterations=SOL_ITERATIONS_MAX
         ):
         """
@@ -777,8 +844,6 @@ class ImplicitSolver(Solver):
             starting time for timestep
         dt : float
             integration timestep
-        tolerance_fpi : float
-            convergence criterion for implicit update equation
         max_iterations : int
             maximum numer of iterations for optimizer to solve 
             implicit update equation
@@ -804,11 +869,11 @@ class ImplicitSolver(Solver):
             for _ in range(max_iterations):
                 f, J = func(self.x, t), jac(self.x, t)
                 error_sol = self.solve(f, J, dt)
-                if error_sol < tolerance_fpi: 
+                if error_sol <= 1.0: 
                     break
 
             #catch convergence error -> early exit, half timestep
-            if error_sol > tolerance_fpi:
+            if error_sol > 1.0:
                 return False, error_sol, 0.5
             
             #perform explicit component of timestep
@@ -828,7 +893,6 @@ class ImplicitSolver(Solver):
         dt_min=SIM_TIMESTEP_MIN, 
         dt_max=SIM_TIMESTEP_MAX, 
         adaptive=True,
-        tolerance_fpi=SOL_TOLERANCE_FPI, 
         max_iterations=SOL_ITERATIONS_MAX
         ):
         """Directly integrate the function 'func' from 'time_start' 
@@ -875,8 +939,6 @@ class ImplicitSolver(Solver):
             upper bound for timestep, default 'None'
         adaptive : bool
             use adaptive timestepping if available
-        tolerance_fpi : float
-            convergence criterion for implicit update equation
         max_iterations : int
             maximum numer of iterations for optimizer to solve 
             implicit update equation
@@ -897,7 +959,11 @@ class ImplicitSolver(Solver):
         time = time_start
 
         #step until duration is reached
-        while time < time_end + dt:
+        while time_end - time > TOLERANCE:
+
+            #shorten the last step to land on the end time
+            if time + dt > time_end:
+                dt = time_end - time
 
             #integrate for single timestep
             success, _, scale = self.integrate_singlestep(
@@ -905,7 +971,6 @@ class ImplicitSolver(Solver):
                 jac,
                 time,
                 dt,
-                tolerance_fpi,
                 max_iterations
                 )
 

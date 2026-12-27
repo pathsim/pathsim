@@ -36,5 +36,8 @@ markers = [
     "slow: long-running integration / eval tests (deselected by default, use -m slow or --run-all)",
 ]
 
+[tool.setuptools.package-data]
+pathsim = ["*.mplstyle"]
+
 [tool.setuptools_scm]
 write_to = "src/pathsim/_version.py"

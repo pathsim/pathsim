@@ -68,6 +68,7 @@ class Graph:
         self._connections_dag = defaultdict(list)
         self._connections_loop_dag = defaultdict(list)
         self._loop_closing_connections = []
+        self._cycles = []
 
         # Build maps in single pass
         self._build_all_maps()
@@ -178,6 +179,7 @@ class Graph:
         self._blocks_loop_dag.clear()
         self._connections_loop_dag.clear()
         self._loop_closing_connections.clear()
+        self._cycles.clear()
         self.has_loops = False
 
         # No blocks -> early exit
@@ -407,6 +409,7 @@ class Graph:
                         queue.append((next_blk, next_depth))
             
             # Assign global depths and classify connections
+            scc_closing = []
             for blk in scc:
                 blk_local_depth = local_depths.get(blk, 0)
                 global_depth = current_depth + blk_local_depth
@@ -424,12 +427,18 @@ class Graph:
 
                             # Back edge if target depth <= source depth
                             if target_local_depth <= blk_local_depth:
-                                self._loop_closing_connections.append(con)
+                                scc_closing.append(con)
                                 is_loop_closing = True
                                 break
                     
                     if not is_loop_closing:
                         self._connections_loop_dag[global_depth].append(con)
+
+            # An SCC with loop-closing connections is an algebraic cycle,
+            # a singleton downstream of a loop has none
+            if scc_closing:
+                self._loop_closing_connections.extend(scc_closing)
+                self._cycles.append((list(scc), scc_closing))
             
             current_depth += max_local_depth + 1
         
@@ -721,3 +730,19 @@ class Graph:
             list of Connection objects that close algebraic loops
         """
         return self._loop_closing_connections
+
+
+    def cycles(self):
+        """Returns the algebraic cycles of the graph.
+
+        An algebraic cycle is a strongly connected component of algebraic
+        blocks. Elementary loops that share blocks form one cycle, because
+        the loop solver iterates them together.
+
+        Returns
+        -------
+        list[tuple[list, list]]
+            one '(blocks, loop-closing connections)' pair per cycle, in the
+            order in which the loop solver evaluates them
+        """
+        return self._cycles

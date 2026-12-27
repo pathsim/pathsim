@@ -16,10 +16,11 @@ from .connection import Connection
 
 from .blocks._block import Block
 
-from .optim.booster import ConnectionBooster
+from .optim.booster import ConnectionBooster, solve_loops
 from .optim.linearization import assemble_from_ports
 
 from .utils.graph import Graph
+from .utils.diagnostics import ConvergenceTracker
 from .utils.register import Register
 from .utils.portreference import PortReference
 from .utils.deprecation import deprecated
@@ -27,6 +28,7 @@ from .utils.deprecation import deprecated
 from ._constants import (
     SIM_ITERATIONS_MAX,
     SIM_TOLERANCE_FPI,
+    SIM_TOLERANCE_FPI_REL,
     LOG_ENABLE
     )
 
@@ -131,9 +133,13 @@ class Subsystem(Block):
     connections : list[Connection] | None
         internal connections of the subsystem
     events : list[Event] | None
+        internal events of the subsystem
     tolerance_fpi : float
-        absolute tolerance for convergence of algebraic loops
+        absolute tolerance for convergence of algebraic loops,
         default see ´SIM_TOLERANCE_FPI´ in ´_constants.py´
+    tolerance_fpi_rel : float
+        relative tolerance for convergence of algebraic loops,
+        default see ´SIM_TOLERANCE_FPI_REL´ in ´_constants.py´
     iterations_max : int
         maximum allowed number of iterations for algebraic loop 
         solver, default see ´SIM_ITERATIONS_MAX´ in ´_constants.py´
@@ -156,6 +162,7 @@ class Subsystem(Block):
         connections=None,
         events=None,
         tolerance_fpi=SIM_TOLERANCE_FPI, 
+        tolerance_fpi_rel=SIM_TOLERANCE_FPI_REL,
         iterations_max=SIM_ITERATIONS_MAX
         ):
 
@@ -167,6 +174,7 @@ class Subsystem(Block):
 
         #error tolerance for alg. loop solver
         self.tolerance_fpi = tolerance_fpi
+        self.tolerance_fpi_rel = tolerance_fpi_rel
 
         #max iterations for internal alg. loop solver
         self.iterations_max = iterations_max
@@ -184,6 +192,9 @@ class Subsystem(Block):
 
         #internal algebraic loop solvers -> initialized later
         self.boosters = None
+
+        #convergence tracker for the internal algebraic loop solver
+        self._loop_tracker = ConvergenceTracker()
 
         #internal connecions
         self.connections = list(connections) if connections else []
@@ -401,7 +412,8 @@ class Subsystem(Block):
         #create boosters for loop closing connections
         if self.graph.has_loops:
             self.boosters = [
-                ConnectionBooster(conn) for conn in self.graph.loop_closing_connections()
+                ConnectionBooster(conn, self.tolerance_fpi, self.tolerance_fpi_rel) 
+                for conn in self.graph.loop_closing_connections()
             ]
 
 
@@ -613,11 +625,21 @@ class Subsystem(Block):
         -------
         A, B, C, D : np.ndarray
             local state space model of the subsystem, see 'to_statespace'
+
+        Raises
+        ------
+        LinearizationError
+            if an internal block has no valid linear model in this operating 
+            point, no internal block is linearized then
         """
+
+        #the linear model first, it raises before any internal block is switched
+        model = self.to_statespace(t)
+
         for block in self.blocks:
             block.linearize(t)
 
-        return self.to_statespace(t)
+        return model
 
 
     def delinearize(self):
@@ -863,7 +885,10 @@ class Subsystem(Block):
 
         #algebraic loops -> solve them
         if self.graph.has_loops:
-            self._loops(t)
+            solve_loops(
+                self.graph, self.boosters, self._loop_tracker, t,
+                self.iterations_max
+                )
 
         
     def _dag(self, t):
@@ -890,52 +915,6 @@ class Subsystem(Block):
             for connection in connections_dag:
                 if connection: connection.update()
 
-
-    def _loops(self, t):
-        """Perform the algebraic loop solve of the subsystem using accelerated 
-        fixed-point iterations on the broken loop directed graph.
-        
-        Parameters
-        ----------
-        t : float
-            evaluation time for system function
-        """
-
-        #reset accelerators of loop closing connections
-        for con_booster in self.boosters:
-            con_booster.reset()
-
-        #perform solver iterations on algebraic loops
-        for iteration in range(1, self.iterations_max):
-            
-            #iterate DAG depths of broken loops
-            for depth, blocks_loop, connections_loop in self.graph.loop():
-
-                #update blocks at algebraic depth
-                for block in blocks_loop:
-                    if block: block.update(t)
-
-                #step accelerated connenctions at algebraic depth (data transfer)
-                for connection in connections_loop:
-                    if connection: connection.update()
-
-            #step boosters of loop closing connections
-            max_err = 0.0
-            for con_booster in self.boosters:
-                err = con_booster.update()
-                if err > max_err:
-                    max_err = err
-                       
-            #check convergence after first iteration
-            if max_err <= self.tolerance_fpi:
-                return
-
-        #not converged -> error
-        raise RuntimeError(
-            "algebraic loop in 'Subsystem' not converged (iters: {}, err: {})".format(
-                self.iterations_max, max_err)
-            )
-        
 
     # methods for blocks with integration engines -------------------------------------------
 
@@ -1079,3 +1058,11 @@ class Subsystem(Block):
         """
         for block in self._blocks_dyn:
             if block: block.buffer(dt)
+
+
+    def restart(self):
+        """restart the integration engines of the internal
+        blocks at a discontinuity
+        """
+        for block in self._blocks_dyn:
+            if block: block.restart()

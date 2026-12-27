@@ -26,13 +26,15 @@ from ._constants import (
     SIM_TIMESTEP_MIN,
     SIM_TIMESTEP_MAX,
     SIM_TOLERANCE_FPI,
+    SIM_TOLERANCE_FPI_REL,
     SIM_ITERATIONS_MAX,
     LOG_ENABLE
     )
 
-from .optim.booster import ConnectionBooster
+from .optim.booster import ConnectionBooster, solve_loops
 from .optim.anderson import Anderson
 from .optim.linearization import assemble_statespace
+from .optim import convergence
 
 from .utils.graph import Graph
 from .utils.analysis import Timer
@@ -40,7 +42,7 @@ from .utils.deprecation import deprecated
 from .utils.portreference import PortReference
 from .utils.progresstracker import ProgressTracker
 from .utils.diagnostics import Diagnostics, ConvergenceTracker, StepTracker
-from .utils.logger import LoggerManager
+from .utils.logger import LoggerManager, SwitchedLogger
 
 from .solvers import SSPRK22, SteadyState
 
@@ -50,7 +52,7 @@ from .blocks.lti import StateSpace
 from .events._event import Event
 
 from .connection import Connection
-from .exceptions import StopSimulation
+from .exceptions import StopSimulation, ConvergenceError, TimestepError, LinearizationError
 
 
 # TRANSIENT SIMULATION CLASS ============================================================
@@ -69,8 +71,11 @@ class Simulation:
     time blocks in each timestep. Dont change this unless you know that the actual path is 
     shorter or something similar that prohibits instant time information flow. 
 
-    Convergence check for the fixed-point iteration loop with 'tolerance_fpi' is based on 
-    max absolute error (max-norm) to previous iteration and should not be touched.
+    The fixed-point iterations of the algebraic loops and of the implicit update equations 
+    have converged when the deviation of every unknown is within 'tolerance_fpi + tolerance_fpi_rel * |x|', 
+    in the same form as the step size control with 'tolerance_lte_abs' and 'tolerance_lte_rel'. 
+    The deviation is the Newton correction for a block that provides a Jacobian to its engine 
+    and the fixed-point residual otherwise, see 'NewtonAnderson'.
 
     Multiple numerical integrators are implemented in the 'pathsim.solvers' module. 
     The default solver is a fixed timestep 2nd order Strong Stability Preserving Runge Kutta 
@@ -123,7 +128,13 @@ class Simulation:
         default see ´SIM_TIMESTEP´ in ´_constants.py´
     dt_min : float
         lower bound for transient simulation timestep, 
-        default see ´SIM_TIMESTEP_MIN´ in ´_constants.py´
+        default see ´SIM_TIMESTEP_MIN´ in ´_constants.py´;
+        the minimum adaptive timestep is the larger one of 'dt_min' and
+        the spacing of the floating point numbers at the time, a timestep
+        at this minimum that the error control rejects raises
+        'TimestepError', one whose implicit solve does not converge
+        raises 'ConvergenceError', and an event within it is resolved at
+        its end
     dt_max : float
         upper bound for transient simulation timestep, 
         default see ´SIM_TIMESTEP_MAX´ in ´_constants.py´
@@ -134,6 +145,10 @@ class Simulation:
         absolute tolerance for convergence of algebraic loops 
         and internal optimizers of implicit ODE solvers, 
         default see ´SIM_TOLERANCE_FPI´ in ´_constants.py´
+    tolerance_fpi_rel : float
+        relative tolerance for convergence of algebraic loops 
+        and internal optimizers of implicit ODE solvers, 
+        default see ´SIM_TOLERANCE_FPI_REL´ in ´_constants.py´
     iterations_max : int
         maximum allowed number of iterations for implicit ODE 
         solver optimizers and algebraic loop solver, 
@@ -145,7 +160,10 @@ class Simulation:
         convergence diagnostics of the loop solver, the implicit solver and
         the step error control; ´True´ keeps a snapshot of the last successful
         timestep in ´diagnostics´, ´"history"´ in addition keeps the snapshots
-        of all timesteps, see ´diagnostics_history´
+        of all timesteps, see ´diagnostics_history´. A snapshot has the observed
+        contraction rates of the fixed-point iterations, and the snapshot of an
+        iteration that fails with an error carries its linearized analysis,
+        see ´optim.convergence´
     solver_kwargs : dict
         additional parameters for numerical solvers such as absolute 
         (´tolerance_lte_abs´) and relative (´tolerance_lte_rel´) tolerance, 
@@ -184,6 +202,7 @@ class Simulation:
         dt_max=SIM_TIMESTEP_MAX,
         Solver=SSPRK22,
         tolerance_fpi=SIM_TOLERANCE_FPI,
+        tolerance_fpi_rel=SIM_TOLERANCE_FPI_REL,
         iterations_max=SIM_ITERATIONS_MAX,
         log=LOG_ENABLE,
         diagnostics=False,
@@ -216,11 +235,12 @@ class Simulation:
         #internal algebraic loop solvers -> initialized later
         self.boosters = None
 
-        #error tolerance for fixed point loop and implicit solver
-        self.tolerance_fpi = tolerance_fpi
-
-        #additional solver parameters
-        self.solver_kwargs = solver_kwargs
+        #solver parameters, with the tolerances of the fixed point loop and implicit solver
+        self.solver_kwargs = {
+            "tolerance_fpi": tolerance_fpi, 
+            "tolerance_fpi_rel": tolerance_fpi_rel, 
+            **solver_kwargs
+            }
 
         #iterations for fixed-point loop
         self.iterations_max = iterations_max
@@ -240,8 +260,9 @@ class Simulation:
         #flag for setting the simulation active
         self._active = True
 
-        #flag to suppress data sampling (used during shooting iterations)
-        self._sampling_enabled = True
+        #flag to suppress the sampling of recording blocks (used during 
+        #shooting iterations)
+        self._recording_enabled = True
 
         #time of the last system evaluation that is still current: nothing
         #changed the blocks since, so a first explicit stage at that time can
@@ -259,14 +280,18 @@ class Simulation:
         #diagnostics history (list of snapshots per timestep)
         self._diagnostics_history = [] if diagnostics == "history" else None
 
-        #initialize logging 
-        logger_mgr = LoggerManager(
-            enabled=bool(self.log),
-            output=self.log if isinstance(self.log, str) else None,
-            level=logging.INFO,
-            date_format='%H:%M:%S'
-            )
-        self.logger = logger_mgr.get_logger("simulation")
+        #initialize logging, the loggers of the package share one output,
+        #which a simulation that logs sets, the messages of a simulation
+        #follow its own 'log'
+        logger_mgr = LoggerManager()
+        if self.log:
+            logger_mgr.configure(
+                enabled=True,
+                output=self.log if isinstance(self.log, str) else None,
+                level=logging.INFO,
+                date_format='%H:%M:%S'
+                )
+        self.logger = SwitchedLogger(logger_mgr.get_logger("simulation"), self)
         self.logger.info(f"LOGGING (log: {self.log})")
 
         #prepare and add blocks (including internal events)
@@ -436,7 +461,8 @@ class Simulation:
                 "dt_min": self.dt_min,
                 "dt_max": self.dt_max,
                 "solver": self.Solver.__name__,
-                "tolerance_fpi": self.tolerance_fpi,
+                "tolerance_fpi": self.solver_kwargs["tolerance_fpi"],
+                "tolerance_fpi_rel": self.solver_kwargs["tolerance_fpi_rel"],
                 "iterations_max": self.iterations_max,
             },
             "blocks": [],
@@ -738,11 +764,7 @@ class Simulation:
         self._graph_dirty = False
         self._structure_version = Block._structure_version
 
-        #create boosters for loop closing connections
-        if self.graph.has_loops:
-            self.boosters = [
-                ConnectionBooster(conn) for conn in self.graph.loop_closing_connections()
-            ]
+        self._create_boosters()
 
         #log block summary
         num_dynamic = len(self._blocks_dyn)
@@ -786,6 +808,21 @@ class Simulation:
 
     # solver management -----------------------------------------------------------
 
+    def _create_boosters(self):
+        """Create the boosters for the loop closing connections of the graph,
+        with the tolerances of the simulation.
+        """
+        if self.graph.has_loops:
+            self.boosters = [
+                ConnectionBooster(
+                    conn, 
+                    self.solver_kwargs["tolerance_fpi"], 
+                    self.solver_kwargs["tolerance_fpi_rel"]
+                    ) 
+                for conn in self.graph.loop_closing_connections()
+            ]
+
+
     def _set_solver(self, Solver=None, **solver_kwargs):
         """Initialize all blocks with solver for numerical integration
         and tolerance for local truncation error ´tolerance_lte´.
@@ -819,6 +856,10 @@ class Simulation:
             #add dynamic blocks to list
             if block.engine:
                 self._blocks_dyn.append(block)
+
+        #the loop solvers take the tolerances from the solver parameters
+        if self.graph is not None:
+            self._create_boosters()
 
         #logging message
         self.logger.info(
@@ -897,14 +938,25 @@ class Simulation:
         to get the blocks into the current simulation state. 
         This is only really relevant if no solving attempt has been 
         happened before.
+
+        Raises
+        ------
+        LinearizationError
+            if a block has no valid linear model in this operating point,
+            the blocks that were linearized before it are reverted then
         """
         #evaluate system function at current time
         self._update(self.time)
 
         #linearize all internal blocks and time it
         with Timer(verbose=False) as T:
-            for block in self.blocks:
-                block.linearize(self.time)
+            try:
+                for block in self.blocks:
+                    block.linearize(self.time)
+            except LinearizationError:
+                for block in self.blocks:
+                    block.delinearize()
+                raise
 
         self.logger.info(f"LINEARIZED (runtime: {T})")
 
@@ -994,6 +1046,91 @@ class Simulation:
             input_labels=i_lbl,
             output_labels=o_lbl
             )
+
+
+    # convergence analysis --------------------------------------------------------
+
+    def loop_analysis(self, t=None, connections=None):
+        """Linearized analysis of the algebraic loop solve for the algebraic
+        cycles of the system and of its subsystems, see 'optim.convergence'.
+
+        Every analysis has the iteration matrix of one sweep of the loop solver
+        over the values of the loop-closing connections of its cycle, its
+        spectral radius and the smallest distance of its eigenvalues from 1.
+        'ConvergenceAnalysis.gain' holds the loop gain at every loop-closing
+        connection, with this connection opened and all others closed.
+
+        This is what a loop solve that does not converge reports, for the
+        cycles of the loop-closing connections that did not converge.
+
+        Note
+        ----
+        This is a pure query in the operating point of the last system
+        evaluation, after a loop solve that did not converge that is its last
+        iterate. The system is not evaluated, because that would run the loop
+        solve again.
+
+        Example
+        -------
+        Loop gain at every loop-closing connection:
+
+        .. code-block:: python
+
+            for analysis in Sim.loop_analysis():
+                for connection, gain in analysis.gain.items():
+                    print(connection, gain)
+
+        Parameters
+        ----------
+        t : float, None
+            evaluation time for the linearization, defaults to 'self.time'
+        connections : list[Connection], None
+            loop-closing connections whose cycles are analysed, all cycles
+            if 'None'
+
+        Returns
+        -------
+        list[ConvergenceAnalysis]
+            one entry per analysed cycle, the cycles of the system first and
+            then the ones inside of subsystems
+        """
+        _t = self.time if t is None else t
+        return convergence.loop_analysis(self.graph, _t, connections)
+
+
+    def solve_analysis(self, t=None, dt=None):
+        """Linearized analysis of the implicit update equation of the dynamic
+        blocks with the current solver, see 'optim.convergence'.
+
+        The analysis has the iteration matrix of one sweep of the implicit solve
+        over the states of the dynamic blocks as an operator, its spectral radius
+        and its eigenvalues of largest magnitude from the Arnoldi iteration, the
+        smallest distance of these eigenvalues from 1 and the condition number of
+        the Newton matrix of every block. Every product with the iteration matrix
+        costs one solve with the sparse factorization of the interconnection.
+
+        This is what an implicit solve that does not converge reports.
+
+        Note
+        ----
+        This is a pure query in the operating point of the last system
+        evaluation, the system is not evaluated.
+
+        Parameters
+        ----------
+        t : float, None
+            evaluation time for the linearization, defaults to 'self.time'
+        dt : float, None
+            timestep of the implicit update equation, defaults to 'self.dt'
+
+        Returns
+        -------
+        ConvergenceAnalysis
+            analysis of the implicit update equation
+        """
+        _t = self.time if t is None else t
+        _dt = self.dt if dt is None else dt
+        return convergence.solve_analysis(self.blocks, self.connections, _t, _dt)
 
 
     # event system helpers --------------------------------------------------------
@@ -1097,9 +1234,14 @@ class Simulation:
         If no algebraic loops are present in the system, convergence is 
         guaranteed after the first stage (evaluation of the DAG in '_dag'). 
 
-        Otherwise, accelerated fixed-point iterations ('_loops') are performed as a second 
-        stage on the DAGs (broken cycles) of blocks that are part of or tainted by upstream 
-        algebraic loops. 
+        Otherwise, accelerated fixed-point iterations ('solve_loops') are performed as a 
+        second stage on the DAGs (broken cycles) of blocks that are part of or tainted by 
+        upstream algebraic loops. 
+
+        If an algebraic loop of the system or of a subsystem does not converge, the
+        'ConvergenceError' gets the linearized analysis of the cycles of the
+        loop-closing connections that did not converge from 'loop_analysis' and
+        goes into the diagnostics snapshot.
 
         Parameters
         ----------
@@ -1111,12 +1253,23 @@ class Simulation:
         if self._graph_dirty or self._structure_version != Block._structure_version:
             self._assemble_graph()
 
-        #evaluate DAG
-        self._dag(t)
+        try:
+            #evaluate DAG
+            self._dag(t)
 
-        #algebraic loops -> solve them
-        if self.graph.has_loops:
-            self._loops(t)
+            #algebraic loops -> solve them
+            if self.graph.has_loops:
+                solve_loops(
+                    self.graph, self.boosters, self._loop_tracker, t,
+                    self.iterations_max
+                    )
+
+        except ConvergenceError as e:
+            #linearized analysis of the cycles that did not converge at the last iterate
+            e.analysis = self.loop_analysis(t, e.connections)
+            self.logger.error(str(e))
+            self._snapshot(t, e.analysis)
+            raise
 
 
     def _dag(self, t):
@@ -1138,54 +1291,6 @@ class Simulation:
             #update connenctions at algebraic depth (data transfer)
             for connection in connections_dag:
                 if connection: connection.update()
-
-
-    def _loops(self, t):
-        """Perform the algebraic loop solve of the system using accelerated 
-        fixed-point iterations on the broken loop directed graph.
-        
-        Parameters
-        ----------
-        t : float
-            evaluation time for system function
-        """
-
-        #reset accelerators of loop closing connections
-        for con_booster in self.boosters:
-            con_booster.reset()
-
-        #perform solver iterations on algebraic loops
-        for iteration in range(1, self.iterations_max):
-            
-            #iterate DAG depths of broken loops
-            for _, blocks_loop, connections_loop in self.graph.loop():
-
-                #update blocks at algebraic depth
-                for block in blocks_loop:
-                    if block: block.update(t)
-
-                #update connenctions at algebraic depth (data transfer)
-                for connection in connections_loop:
-                    if connection: connection.update()
-
-            #step boosters of loop closing connections
-            self._loop_tracker.begin_iteration()
-            for con_booster in self.boosters:
-                self._loop_tracker.record(con_booster, con_booster.update())
-
-            #check convergence
-            if self._loop_tracker.converged(self.tolerance_fpi):
-                self._loop_tracker.iterations = iteration
-                return
-
-        #not converged -> error with per-connection details
-        self._loop_tracker.iterations = self.iterations_max
-        details = self._loop_tracker.details(lambda b: str(b.connection))
-        _msg = "algebraic loop not converged (iters: {}, err: {:.2e})\n{}".format(
-            self.iterations_max, self._loop_tracker.max_error, "\n".join(details)
-            )
-        self.logger.error(_msg)
-        raise RuntimeError(_msg)
 
 
     def _solve(self, t, dt):
@@ -1219,6 +1324,9 @@ class Simulation:
         #total evaluations of system equation
         total_evals = 0
 
+        #residual history of this solve
+        self._solve_tracker.reset()
+
         #perform fixed-point iterations to solve implicit update equation
         for it in range(self.iterations_max):
 
@@ -1234,12 +1342,42 @@ class Simulation:
                 self._solve_tracker.record(block, block.solve(t, dt))
 
             #check for convergence
-            if self._solve_tracker.converged(self.tolerance_fpi):
+            if self._solve_tracker.converged():
                 self._solve_tracker.iterations = it + 1
                 return True, total_evals, it + 1
 
         self._solve_tracker.iterations = self.iterations_max
         return False, total_evals, self.iterations_max
+
+
+    def _solve_error(self, message, t, dt):
+        """Error of an implicit solve that did not converge, with the residuals
+        and the observed contraction rates of the blocks from the solve tracker
+        and the linearized analysis of the solve from 'solve_analysis' at its
+        last iterate. The error is logged and goes into the diagnostics snapshot.
+
+        Parameters
+        ----------
+        message : str
+            first line of the message, the residuals of the blocks follow
+        t : float
+            evaluation time of the solve
+        dt : float
+            timestep of the solve
+
+        Returns
+        -------
+        ConvergenceError
+            error with the analysis of the solve
+        """
+        details = self._solve_tracker.details(lambda b: b.__class__.__name__)
+        error = ConvergenceError(
+            "{}\n{}".format(message, "\n".join(details)),
+            [self.solve_analysis(t, dt)]
+            )
+        self.logger.error(str(error))
+        self._snapshot(t, error.analysis)
+        return error
 
 
     def steadystate(self, reset=False): 
@@ -1294,13 +1432,13 @@ class Simulation:
             with Timer(verbose=False) as T:
                 success, evals, iters = self._solve(self.time, self.dt)
 
-            #catch non convergence
+            #catch non convergence, with the linearized analysis of the solve
             if not success:
-                details = self._solve_tracker.details(lambda b: b.__class__.__name__)
-                _msg = "STEADYSTATE -> FAILED (evals: {}, iters: {}, runtime: {})\n{}".format(
-                    evals, iters, T, "\n".join(details))
-                self.logger.error(_msg)
-                raise RuntimeError(_msg)
+                raise self._solve_error(
+                    "STEADYSTATE -> FAILED (evals: {}, iters: {}, runtime: {})".format(
+                        evals, iters, T),
+                    self.time, self.dt
+                    )
 
             #sample result
             self._sample(self.time, self.dt)
@@ -1441,22 +1579,23 @@ class Simulation:
                 b.engine.state = states[i]
                 i += 1
 
+        #the last evaluation of the system used the previous states
+        self._evaluated = None
 
-    def _pss_integrate(self, t_start, period, dt):
-        """Integrate the system over exactly one period with fixed timesteps,
-        leaving the engines at the end-of-period state.
+
+    def _pss_integrate(self, period, dt):
+        """Integrate the system over exactly one period from the current 
+        time with fixed timesteps, leaving the engines at the end-of-period 
+        state and the simulation time at the end of the period.
 
         Parameters
         ----------
-        t_start : float
-            start time of the period
         period : float
             length of the period
         dt : float
             fixed integration timestep
         """
-        self.time = t_start
-        t_end = t_start + period
+        t_end = self.time + period
         while self.time < t_end - 1e-12:
             h = min(dt, t_end - self.time)
             self.timestep(dt=h, adaptive=False)
@@ -1477,18 +1616,24 @@ class Simulation:
 
 
         The fixed point is found by an Anderson accelerated shooting iteration
-        on :math:`x_0`, where each shot integrates one period with fixed
-        timesteps. Data sampling is suppressed during the shooting iterations,
-        so recording blocks stay clean; after convergence the engines are left
-        at the limit-cycle initial state and the simulation time at the cycle
-        start, ready for a final recording run over one period.
+        on :math:`x_0`, where each shot integrates the next period with fixed
+        timesteps. The system is periodic, so every period is the same period
+        map, and the simulation time is not rewound between the shots. This
+        way scheduled events and the other time dependent states of the blocks
+        and events continue as in a transient run. The sampling of recording 
+        blocks such as the 'Scope' is suppressed during the shooting iterations,
+        so they stay clean, blocks whose sampling is part of the dynamics such 
+        as the 'Delay' are sampled; after
+        convergence the engines are left at the limit-cycle initial state and
+        the simulation time at the start of a cycle, a whole number of periods
+        after the start of the shooting, ready for a final recording run over
+        one period.
 
         Note
         ----
         This is a matrix-free shooting method (no monodromy matrix) and is
         best suited to single-step integrators. An optional `transient` run can
-        be used to approach the limit cycle before shooting. Event handling is
-        not considered during the shooting iterations.
+        be used to approach the limit cycle before shooting.
 
         Parameters
         ----------
@@ -1537,17 +1682,16 @@ class Simulation:
             self.logger.info("PSS -> no dynamic states, nothing to solve")
             return True, 0, 0.0
 
-        #cycle start time and shooting accelerator
-        t0 = self.time
+        #shooting accelerator
         acc = Anderson()
 
         self.logger.info(
             f"PSS -> STARTING (period: {period}, transient: {transient})"
             )
 
-        #suppress data sampling during the shooting iterations
-        _sampling = self._sampling_enabled
-        self._sampling_enabled = False
+        #suppress the sampling of recording blocks during the shooting iterations
+        _recording = self._recording_enabled
+        self._recording_enabled = False
 
         success, residual, it = False, 0.0, 0
         with Timer(verbose=False) as T:
@@ -1560,21 +1704,22 @@ class Simulation:
                     x0 = np.concatenate(_states)
 
                     #integrate one period -> period map P(x0)
-                    self._pss_integrate(t0, period, _dt)
+                    self._pss_integrate(period, _dt)
                     x1 = np.concatenate(self._pss_get_state())
 
-                    #accelerated fixed-point step on P(x0) = x0
-                    x_new, residual = acc.step(x0, x1)
+                    #accelerated fixed-point step on P(x0) = x0, the shooting
+                    #residual is the largest change of the state over the period
+                    x_new, _ = acc.step(x0, x1)
+                    residual = float(np.max(np.abs(x1 - x0)))
 
-                    #rewind to the cycle start with the updated initial state
-                    self.time = t0
+                    #start the next period with the updated initial state
                     self._pss_set_state(np.split(x_new, _split))
 
-                    if residual < tolerance:
+                    if residual <= tolerance:
                         success = True
                         break
             finally:
-                self._sampling_enabled = _sampling
+                self._recording_enabled = _recording
 
         #log the outcome
         if success:
@@ -1592,6 +1737,36 @@ class Simulation:
 
 
     # timestepping helpers --------------------------------------------------------
+
+    def _snapshot(self, t, analysis=()):
+        """Update the diagnostics snapshot from the convergence trackers, if
+        diagnostics are enabled, and append it to the history.
+
+        Parameters
+        ----------
+        t : float
+            time of the snapshot
+        analysis : list[ConvergenceAnalysis]
+            analysis of a fixed-point iteration that failed with an error at 't'
+        """
+        if self.diagnostics is None:
+            return
+
+        self.diagnostics = Diagnostics(
+            time=t,
+            loop_residuals=dict(self._loop_tracker.errors),
+            loop_rates=self._loop_tracker.rates(),
+            loop_iterations=self._loop_tracker.iterations,
+            solve_residuals=dict(self._solve_tracker.errors),
+            solve_rates=self._solve_tracker.rates(),
+            solve_iterations=self._solve_tracker.iterations,
+            step_errors=dict(self._step_tracker.errors),
+            analysis=list(analysis)
+            )
+
+        if self._diagnostics_history is not None:
+            self._diagnostics_history.append(self.diagnostics)
+
 
     def _revert(self, t):
         """Revert simulation state to previous timestep for adaptive solvers 
@@ -1626,14 +1801,16 @@ class Simulation:
         t : float
             time where to sample
         """
-        #sampling can be suppressed during shooting iterations
-        if not self._sampling_enabled:
-            return
         for block in self.blocks:
             if block:
-                block.sample(t, dt)
+                #recording blocks are not sampled while recording is suppressed
+                #during shooting iterations, blocks whose sampling changes 
+                #their outputs or states are part of the dynamics
                 if block._samples_outputs:
+                    block.sample(t, dt)
                     self._evaluated = None
+                elif self._recording_enabled:
+                    block.sample(t, dt)
 
 
     def _buffer(self, t, dt):
@@ -1666,6 +1843,20 @@ class Simulation:
         #buffer internal states of stateful blocks
         for block in self._blocks_dyn:
             if block: block.buffer(dt)
+
+
+    def _restart(self):
+        """Restart the integration engines from the current states after
+        events are resolved. An event is a discontinuity, so the history of
+        multistep methods from before the event is not valid after it.
+        """
+
+        #restart the dummy engine (allways)
+        self.engine.restart()
+
+        #restart the engines of stateful blocks
+        for block in self._blocks_dyn:
+            if block: block.restart()
 
 
     def _step(self, t, dt):
@@ -1708,6 +1899,59 @@ class Simulation:
             self._step_tracker.record(block, suc, err_norm, scl)
 
         return self._step_tracker.success, self._step_tracker.max_error, self._step_tracker.scale
+
+
+    def _dt_min_at(self, t):
+        """Minimum adaptive timestep at time 't', the larger one of 'dt_min'
+        and the spacing of the floating point numbers at 't'. A timestep
+        below the spacing does not advance the time.
+
+        Parameters
+        ----------
+        t : float
+            time at the start of the timestep
+
+        Returns
+        -------
+        float
+            minimum timestep
+        """
+        return max(self.dt_min, np.spacing(abs(t)))
+
+
+    def _step_error(self, t, dt):
+        """Error of an adaptive timestep that the error control rejects at the
+        minimum timestep, with the scaled local truncation error of the blocks
+        that rejected it from the step tracker. The error is logged and goes
+        into the diagnostics snapshot.
+
+        Parameters
+        ----------
+        t : float
+            time at the start of the timestep
+        dt : float
+            timestep
+
+        Returns
+        -------
+        TimestepError
+            error with the scaled errors of the blocks that rejected the step
+        """
+        errors = {
+            block: err_norm
+            for block, (suc, err_norm, _) in self._step_tracker.errors.items()
+            if not suc
+            }
+        details = [f"  {block.__class__.__name__}: {err:.2e}" for block, err in errors.items()]
+        error = TimestepError(
+            "TRANSIENT -> FAILED at t={:.6e}, the error control rejects the minimum timestep dt={:.2e}, "
+            "scaled local truncation errors:\n{}".format(
+                t, dt, "\n".join(details)),
+            errors
+            )
+        self.logger.error(str(error))
+        self._snapshot(t)
+        return error
 
 
     # timestepping ----------------------------------------------------------------
@@ -1824,8 +2068,13 @@ class Simulation:
 
         - Explicit solvers: Uses `_update()` for system evaluation
         - Implicit solvers: Uses `_solve()` for implicit update equation
-        - Adaptive solvers (with adaptive=True): Reverts timestep if error too large
-          or event not close
+        - Adaptive solvers (with adaptive=True): Reverts timestep if error too large,
+          implicit solve not converged or event not close. A timestep at or below
+          the minimum timestep, the larger one of 'dt_min' and the spacing of the
+          floating point numbers at the time, is not reverted for an event, the
+          event is resolved at its end.
+          If it fails for the error or the implicit solve, it raises
+          'TimestepError' or 'ConvergenceError'
         - Fixed solvers (or adaptive=False): Always completes timestep, resolves
           events at detected time
 
@@ -1876,93 +2125,119 @@ class Simulation:
         if dt is None:
             dt = self.dt
 
+        #an adaptive timestep at the minimum has no smaller one to retry with
+        is_final = is_adaptive and dt <= self._dt_min_at(self.time)
+
         #buffer events and dynamic blocks before timestep
         self._buffer(self.time, dt)
 
-        #solver stages iteration (skip if no dynamic blocks)
-        if self._blocks_dyn:
-            for time_stage in self.engine.stages(self.time, dt):
+        #a stop in a stage leaves the system at the start of the timestep
+        try:
+            #solver stages iteration (skip if no dynamic blocks)
+            if self._blocks_dyn:
+                for time_stage in self.engine.stages(self.time, dt):
 
-                if is_implicit:
-                    #implicit: solve update equation (contains _update internally)
-                    success, evals, solver_its = self._solve(time_stage, dt)
-                    total_evals += evals
-                    total_solver_its += solver_its
+                    if is_implicit:
+                        #implicit: solve update equation (contains _update internally)
+                        success, evals, solver_its = self._solve(time_stage, dt)
+                        total_evals += evals
+                        total_solver_its += solver_its
 
-                    #implicit solver didn't converge
-                    if not success:
-                        if is_adaptive:
-                            #adaptive stepping: a non-converged solve is
-                            #the expected signal to halve the step and
-                            #retry. revert silently — same handling as the
-                            #LTE failure below. residuals stay available
-                            #via self._solve_tracker for diagnostics.
-                            self._revert(self.time)
-                            return False, 0.0, 0.5, total_evals + 1, total_solver_its
-                        else:
-                            #fixed-step: user has no recovery path, log it
-                            details = self._solve_tracker.details(lambda b: b.__class__.__name__)
-                            self.logger.warning(
-                                "implicit solver not converged at t={:.6f} (iters: {})\n{}".format(
-                                    time_stage, solver_its, "\n".join(details)))
-                elif self.engine.stage > 0 or self._evaluated != time_stage:
-                    #explicit: evaluate system equation, unless the first
-                    #stage is where the last evaluation still holds
-                    self._update(time_stage)
-                    total_evals += 1
+                        #implicit solver didn't converge
+                        if not success:
+                            if is_final:
+                                #no smaller timestep to retry with: error with
+                                #the analysis of the solve at its last iterate
+                                error = self._solve_error(
+                                    "TRANSIENT -> FAILED at t={:.6e}, the implicit solve does not converge "
+                                    "at the minimum timestep dt={:.2e} (iters: {})".format(self.time, dt, solver_its),
+                                    time_stage, dt
+                                    )
+                                self._revert(self.time)
+                                raise error
+                            elif is_adaptive:
+                                #adaptive stepping: a non-converged solve is
+                                #the expected signal to halve the step and
+                                #retry. revert silently — same handling as the
+                                #LTE failure below. residuals stay available
+                                #via self._solve_tracker for diagnostics.
+                                self._revert(self.time)
+                                return False, 0.0, 0.5, total_evals + 1, total_solver_its
+                            else:
+                                #fixed-step: user has no recovery path, log it
+                                #with the observed contraction rates of the solve
+                                details = self._solve_tracker.details(lambda b: b.__class__.__name__)
+                                self.logger.warning(
+                                    "implicit solver not converged at t={:.6f} (iters: {})\n{}".format(
+                                        time_stage, solver_its, "\n".join(details)))
+                    elif self.engine.stage > 0 or self._evaluated != time_stage:
+                        #explicit: evaluate system equation, unless the first
+                        #stage is where the last evaluation still holds
+                        self._update(time_stage)
+                        total_evals += 1
 
-                #step dynamic blocks, get error estimate
-                success, error_norm, scale = self._step(time_stage, dt)
+                    #step dynamic blocks, get error estimate
+                    success, error_norm, scale = self._step(time_stage, dt)
 
-                #adaptive: revert if local truncation error too large
-                if not success and is_adaptive:
-                    self._revert(self.time)
-                    return False, error_norm, scale, total_evals + 1, total_solver_its
+                    #adaptive: revert if local truncation error too large,
+                    #error if there is no smaller timestep to retry with
+                    if not success and is_adaptive:
+                        self._revert(self.time)
+                        if is_final:
+                            raise self._step_error(self.time, dt)
+                        return False, error_norm, scale, total_evals + 1, total_solver_its
+        except StopSimulation:
+            self._revert(self.time)
+            raise
 
         #system time after timestep
         time_dt = self.time + dt
 
-        #evaluate system equation before event check
-        self._update(time_dt)
-        total_evals += 1
+        #a stop after the stages leaves the system at the end of the timestep
+        detected_events = []
+        try:
+            #evaluate system equation before event check
+            self._update(time_dt)
+            total_evals += 1
 
-        #handle detected events chronologically
-        for event, close, ratio in self._detected_events(time_dt):
-            if is_adaptive:
-                #adaptive: only resolve if close enough to event
-                if close:
-                    event.resolve(time_dt)
+            #handle detected events chronologically
+            detected_events = self._detected_events(time_dt)
+            for event, close, ratio in detected_events:
+                if is_adaptive:
+                    #adaptive: only resolve if close enough to event, or if
+                    #the timestep cannot get any closer
+                    if close or is_final:
+                        event.resolve(time_dt)
+                        self._update(time_dt)
+                        total_evals += 1
+                    else:
+                        #not close: revert and use ratio as rescale
+                        self._revert(self.time)
+                        return False, error_norm, ratio, total_evals + 1, total_solver_its
+                else:
+                    #fixed: resolve at interpolated time within step
+                    event.resolve(self.time + ratio * dt)
                     self._update(time_dt)
                     total_evals += 1
-                else:
-                    #not close: revert and use ratio as rescale
-                    self._revert(self.time)
-                    return False, error_norm, ratio, total_evals + 1, total_solver_its
-            else:
-                #fixed: resolve at interpolated time within step
-                event.resolve(self.time + ratio * dt)
-                self._update(time_dt)
-                total_evals += 1
 
-        #update diagnostics snapshot for this timestep
-        if self.diagnostics is not None:
-            self.diagnostics = Diagnostics(
-                time=time_dt,
-                loop_residuals=dict(self._loop_tracker.errors),
-                loop_iterations=self._loop_tracker.iterations,
-                solve_residuals=dict(self._solve_tracker.errors),
-                solve_iterations=self._solve_tracker.iterations,
-                step_errors=dict(self._step_tracker.errors),
-            )
-            if self._diagnostics_history is not None:
-                self._diagnostics_history.append(self.diagnostics)
+            #the next timestep starts after the resolved events
+            if detected_events:
+                self._restart()
 
-        #the system at the end of the timestep is evaluated, sampling
-        #invalidates it if it changes outputs
-        self._evaluated = time_dt
+            #update diagnostics snapshot for this timestep
+            self._snapshot(time_dt)
 
-        #sample data after successful timestep
-        self._sample(time_dt, dt)
+            #the system at the end of the timestep is evaluated, sampling
+            #invalidates it if it changes outputs
+            self._evaluated = time_dt
+
+            #sample data after successful timestep
+            self._sample(time_dt, dt)
+        except StopSimulation:
+            if detected_events:
+                self._restart()
+            self.time = time_dt
+            raise
 
         #increment global time
         self.time = time_dt
@@ -2061,14 +2336,24 @@ class Simulation:
         try:
             self._update(self.time)
 
+            #the events start from the system at the start time, the history
+            #of a previous run would detect an event of its last timestep again
+            for event in self._get_active_events():
+                event.buffer(self.time)
+
             #catch and resolve initial events
-            for event, *_ in self._detected_events(self.time):
+            detected_events = self._detected_events(self.time)
+            for event, *_ in detected_events:
 
                 #resolve events directly
                 event.resolve(self.time)
 
                 #evaluate system function again -> propagate event
                 self._update(self.time)
+
+            #the first timestep starts after the resolved events
+            if detected_events:
+                self._restart()
 
         except StopSimulation as e:
             self.logger.info(f"STOP (StopSimulation: '{e}')")
@@ -2122,7 +2407,7 @@ class Simulation:
                     _dt = end_time - self.time
 
                 #apply bounds to timestep after rescale
-                _dt = np.clip(_dt, self.dt_min, self.dt_max)
+                _dt = np.clip(_dt, self._dt_min_at(self.time), self.dt_max)
 
             #compute simulation progress
             progress = np.clip((self.time - start_time) / duration, 0.0, 1.0)
@@ -2287,6 +2572,11 @@ class Simulation:
             log=self.log
             )
 
+        #reset before the start of the pacing is taken, so that 
+        #the pacing starts at the time of the reset
+        if reset:
+            self.reset()
+
         #realtime timing setup
         tick_interval = 1.0 / tickrate
         last_tick = time.perf_counter()
@@ -2297,7 +2587,7 @@ class Simulation:
         with tracker:
 
             #create the core simulation loop generator
-            loop = self._run_loop(duration, reset, adaptive, tracker=tracker)
+            loop = self._run_loop(duration, False, adaptive, tracker=tracker)
 
             #realtime pacing loop
             while self._active:

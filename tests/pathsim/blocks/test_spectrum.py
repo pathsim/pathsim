@@ -17,10 +17,13 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
+from pathsim import Simulation, Connection
+from pathsim.blocks import Constant
 from pathsim.blocks.spectrum import Spectrum, RealtimeSpectrum
 
 #base solver for testing
 from pathsim.solvers._solver import Solver 
+from pathsim.solvers import EUF, RK4, RKF45, RKCK54, ESDIRK43
 
 
 # TESTS ================================================================================
@@ -126,8 +129,9 @@ class TestSpectrum(unittest.TestCase):
         # Reset
         S.reset()
 
-        # Time should be reset
+        # Time and waiting period should be reset
         self.assertEqual(S.time, 0.0)
+        self.assertEqual(S.t_sample, 0.0)
 
 
     def test_kernel_no_alpha(self):
@@ -208,9 +212,6 @@ class TestSpectrum(unittest.TestCase):
         S.t_sample = 7.0
         error = S.solve(7.0, 0.1)
 
-        # Time should be updated
-        self.assertEqual(S.time, 2.0)  # 7.0 - 5.0
-
         # Error should be returned (actual value depends on solver)
         self.assertIsInstance(error, float)
 
@@ -245,8 +246,11 @@ class TestSpectrum(unittest.TestCase):
         S.t_sample = 7.0
         success, error, scale = S.step(7.0, 0.1)
 
-        # Time should be updated
-        self.assertEqual(S.time, 2.0)  # 7.0 - 5.0
+        # The stage time is not the end of the timestep, the time is
+        # only extended when the timestep is sampled after it succeeded
+        self.assertEqual(S.time, 0.0)
+        S.sample(7.1, 0.1)
+        self.assertEqual(S.time, 0.1)
 
         # Should return step results
         self.assertIsInstance(success, bool)
@@ -441,6 +445,52 @@ class TestSpectrum(unittest.TestCase):
         os.remove(test_path)
 
 
+class TestSpectrumIntegrationTime(unittest.TestCase):
+    """
+    Test the integration time of the 'Spectrum' block in a simulation, the 
+    spectrum of a constant input of 1 at frequency 0 is exactly 1
+    """
+
+    def _run(self, Solver, t_wait=0.0, adaptive=False):
+        C, S = Constant(1.0), Spectrum(freq=[0.0], t_wait=t_wait)
+        Sim = Simulation([C, S], [Connection(C, S)], dt=0.01, Solver=Solver, log=False)
+        Sim.run(1.0, adaptive=adaptive)
+        return S
+
+
+    def test_independent_of_solver(self):
+
+        for Solver in (EUF, RK4, RKF45, RKCK54, ESDIRK43):
+            for adaptive in (False, True):
+                with self.subTest(Solver=Solver.__name__, adaptive=adaptive):
+                    S = self._run(Solver, adaptive=adaptive)
+                    _, [X] = S.read()
+                    self.assertAlmostEqual(S.time, 1.0, 12)
+                    self.assertAlmostEqual(X[0].real, 1.0, 12)
+
+
+    def test_wait_off_timestep_grid(self):
+
+        #the first integrated timestep starts at 0.01, the first one 
+        #that starts at or after 't_wait'
+        S = self._run(RK4, t_wait=0.005)
+        _, [X] = S.read()
+        self.assertAlmostEqual(S.time, 0.99, 12)
+        self.assertAlmostEqual(X[0].real, 1.0, 12)
+
+
+    def test_wait_after_reset(self):
+
+        #a timestep that starts before 't_wait' is not integrated after a reset
+        C, S = Constant(1.0), Spectrum(freq=[0.0], t_wait=0.5)
+        Sim = Simulation([C, S], [Connection(C, S)], dt=0.01, Solver=RK4, log=False)
+        Sim.run(1.0)
+        Sim.reset()
+        Sim.timestep()
+        self.assertEqual(S.time, 0.0)
+        self.assertEqual(S.engine.state[0], 0.0)
+
+
 class TestRealtimeSpectrum(unittest.TestCase):
     """
     Test the implementation of the 'RealtimeSpectrum' block class
@@ -513,10 +563,10 @@ class TestRealtimeSpectrum(unittest.TestCase):
         RS.plotter.update_all = lambda x, y: None
 
         # After wait period (but not too long to trigger plotter update)
+        RS.t_sample = 1.1
         success, error, scale = RS.step(1.15, 0.1)
 
         # Should perform integration step
-        self.assertEqual(RS.time, 0.15)  # 1.15 - 1.0
         self.assertIsInstance(success, bool)
         self.assertIsInstance(error, float)
         self.assertIsInstance(scale, float)

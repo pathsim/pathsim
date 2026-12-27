@@ -143,6 +143,41 @@ class TestBlockToStateSpace(unittest.TestCase):
             Sim.to_statespace(inputs=[], outputs=[])
 
 
+    def test_failed_linearization_switches_no_block(self):
+        """a block without a valid linear model is not linearized, neither 
+        are the blocks of a system or subsystem that contains it"""
+
+        from pathsim import Subsystem, Interface
+        from pathsim.blocks import GreaterThan
+
+        #the block itself
+        gt = GreaterThan()
+        with self.assertRaises(LinearizationError):
+            gt.linearize(0.0)
+        self.assertIsNone(gt.op_alg.J)
+
+        #the blocks before it in a system
+        src, amp, cmp = Constant(1.0), Amplifier(2.0), Comparator()
+        Sim = Simulation(
+            blocks=[src, amp, cmp],
+            connections=[Connection(src, amp), Connection(amp, cmp)],
+            log=False
+            )
+        with self.assertRaises(LinearizationError):
+            Sim.linearize()
+        self.assertIsNone(amp.op_alg.J)
+
+        #the blocks before it in a subsystem
+        itf, amp, cmp = Interface(), Amplifier(2.0), Comparator()
+        Sub = Subsystem(
+            blocks=[itf, amp, cmp],
+            connections=[Connection(itf, amp), Connection(amp, cmp), Connection(cmp, itf)]
+            )
+        with self.assertRaises(LinearizationError):
+            Sub.linearize(0.0)
+        self.assertIsNone(amp.op_alg.J)
+
+
 class TestSimulationToStateSpace(unittest.TestCase):
     """
     Test the global state space model assembled by 'Simulation.to_statespace'

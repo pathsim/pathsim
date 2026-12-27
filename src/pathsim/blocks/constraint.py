@@ -12,6 +12,8 @@ import numpy as np
 from ._block import Block
 
 from ..optim.anderson import NewtonAnderson, solve_root
+from ..exceptions import ConvergenceError
+from .._constants import SOL_TOLERANCE_FPI, SOL_TOLERANCE_FPI_REL
 
 
 # BLOCKS ================================================================================
@@ -102,6 +104,12 @@ class AlgebraicConstraint(Block):
         optional analytical jacobian of `func` with respect to `x` with
         signature `jac(x, u)`, central finite differences are used if `None`
 
+    Raises
+    ------
+    ConvergenceError
+        from 'sample' if the residual of the last solve of a timestep is not
+        below 'SOL_TOLERANCE_FPI + SOL_TOLERANCE_FPI_REL * max(|u|, |x|)'
+
     Attributes
     ----------
     opt : NewtonAnderson
@@ -122,6 +130,7 @@ class AlgebraicConstraint(Block):
         #initial guess and warm-start for the internal unknown
         self.x0 = np.atleast_1d(x0).astype(float)
         self._x = self.x0.copy()
+        self._res, self._tol, self._iterations = 0.0, SOL_TOLERANCE_FPI, 0
 
         #internal optimizer for the constraint (consistent with implicit solvers)
         self.opt = NewtonAnderson()
@@ -138,7 +147,40 @@ class AlgebraicConstraint(Block):
         """Reset inputs, outputs and the warm-start of the internal unknown."""
         super().reset()
         self._x = self.x0.copy()
+        self._res, self._tol, self._iterations = 0.0, SOL_TOLERANCE_FPI, 0
         self.outputs.update_from_array(self._x)
+
+
+    @property
+    def _samples_outputs(self):
+        """Checking only, sampling leaves the outputs unchanged"""
+        return False
+
+
+    def sample(self, t, dt):
+        """Check the residual of the constraint after a successful timestep.
+
+        The solve of the last evaluation is not checked in 'update', the inputs
+        of an algebraic loop that is still iterating can have no solution of
+        the constraint and the loop can still end at one.
+
+        Parameters
+        ----------
+        t : float
+            evaluation time for sampling
+        dt : float
+            integration timestep
+
+        Raises
+        ------
+        ConvergenceError
+            if the residual of the last solve is not below the tolerance
+        """
+        if not self._res < self._tol:
+            raise ConvergenceError(
+                "algebraic constraint not converged at t={:.6e} (iters: {}, res: {:.2e})".format(
+                    t, self._iterations + 1, self._res)
+                )
 
 
     def update(self, t):
@@ -159,7 +201,13 @@ class AlgebraicConstraint(Block):
         _jac = None if self.jac is None else (lambda x: self.jac(x, u))
 
         #solve the constraint, warm-started with the previous solution
-        self._x, _, _ = solve_root(self.opt, _func, self._x, _jac)
+        self._x, self._res, self._iterations = solve_root(
+            self.opt, _func, self._x, _jac
+            )
+
+        #tolerance for the residual check, relative to the size of the values
+        _scale = max(np.max(np.abs(u), initial=0.0), np.max(np.abs(self._x)))
+        self._tol = SOL_TOLERANCE_FPI + SOL_TOLERANCE_FPI_REL * _scale
 
         #expose the converged unknown
         self.outputs.update_from_array(self._x)

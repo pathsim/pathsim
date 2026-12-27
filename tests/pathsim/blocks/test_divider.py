@@ -284,6 +284,13 @@ class TestDivider(unittest.TestCase):
         self.assertTrue(np.isfinite(D.outputs[0]))
         self.assertGreater(abs(D.outputs[0]), 1.0)
 
+        # 'clamp': only an exact zero is replaced by machine epsilon
+        eps = np.finfo(float).eps
+        for den, ref in [(0.0, 1/eps), (-0.0, 1/eps), (1e-300, 1e300), (-1e-300, -1e300)]:
+            D.inputs[1] = den
+            D.update(None)
+            self.assertAlmostEqual(D.outputs[0] / ref, 1.0, places=12)
+
         # 'raise' invalid zero_div value
         with self.assertRaises(ValueError):
             Divider('*/', zero_div='ignore')

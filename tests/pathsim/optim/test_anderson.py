@@ -11,6 +11,7 @@
 
 import unittest
 import numpy as np
+import scipy.sparse as sp
 
 from pathsim.optim.anderson import (
     Anderson,
@@ -19,6 +20,7 @@ from pathsim.optim.anderson import (
     _factorize,
     _singular_step
     )
+from pathsim.optim.jacobian import NewtonOperator
 
 
 class TestAnderson(unittest.TestCase):
@@ -54,7 +56,22 @@ class TestAnderson(unittest.TestCase):
         x, g = 1.0, 2.0
         result, residual = aa.step(x, g)
         self.assertEqual(result, g)
-        self.assertEqual(residual, abs(g - x))
+        self.assertEqual(residual, aa.error(x, g - x))
+
+    def test_error_relative_to_tolerance(self):
+        #every component of the residual is measured against tolerance_abs + tolerance_rel * |x|
+        aa = Anderson(tolerance_abs=1e-10, tolerance_rel=1e-6)
+        x = np.array([1e8, 1e-8, 0.0])
+        res = np.array([50.0, 1e-10, 1e-11])
+        self.assertAlmostEqual(aa.error(x, res), 1e-10 / (1e-10 + 1e-14))
+
+    def test_solve_large_states(self):
+        #x = cos(x) at the scale s, the absolute tolerance alone is below the
+        #floating point resolution of the large states
+        for s in [1.0, 1e6, 1e8, 1e10]:
+            aa = Anderson(m=5, tolerance_abs=1e-10, tolerance_rel=1e-10)
+            x, res, _ = aa.solve(lambda x: s * np.cos(x / s) - x, np.array([0.0]), iterations_max=200)
+            self.assertAlmostEqual(x[0] / s, 0.7390851332151607, places=8)
 
     def test_step_vector(self):
         aa = Anderson(2)
@@ -62,15 +79,15 @@ class TestAnderson(unittest.TestCase):
         g = np.array([2.0, 3.0])
         result, residual = aa.step(x, g)
         np.testing.assert_array_equal(result, g)
-        self.assertAlmostEqual(residual, np.linalg.norm(g - x))
+        self.assertAlmostEqual(residual, aa.error(x, g - x))
 
     def test_solve_converge_scalar(self):
         # Solve x = cos(x) using solve method
         def func_scalar(x):
             return np.cos(x) - x  # f(x)=0 => x=cos(x)
-        aa = Anderson(m=5)
+        aa = Anderson(m=5, tolerance_abs=1e-10, tolerance_rel=0.0)
         x0 = np.array([0.0])
-        x_sol, res, iters = aa.solve(func_scalar, x0, iterations_max=200, tolerance=1e-10)
+        x_sol, res, iters = aa.solve(func_scalar, x0, iterations_max=200)
         self.assertAlmostEqual(x_sol[0], 0.7390851332151607, places=7)
 
     def test_solve_converge_vector(self):
@@ -78,9 +95,9 @@ class TestAnderson(unittest.TestCase):
         def func_vec(x):
             norm = np.linalg.norm(x)
             return x / norm - x
-        aa = Anderson(m=5)
+        aa = Anderson(m=5, tolerance_abs=1e-10, tolerance_rel=0.0)
         x0 = np.array([1.0, 1.0])
-        x_sol, res, iters = aa.solve(func_vec, x0, iterations_max=200, tolerance=1e-10)
+        x_sol, res, iters = aa.solve(func_vec, x0, iterations_max=200)
         # Check unit circle solution
         self.assertAlmostEqual(np.linalg.norm(x_sol), 1.0, places=7)
 
@@ -103,13 +120,13 @@ class TestAnderson(unittest.TestCase):
         #the residual must be able to leave the span of the first step
         A = np.array([[0.5, 0.2], [-0.1, 0.3]])
         b = np.array([1.0, 2.0])
-        aa = Anderson(m=4)
+        aa = Anderson(m=4, tolerance_abs=1e-12, tolerance_rel=0.0)
         x, res, _ = aa.solve(
             lambda x: A @ x + b - x,
-            np.zeros(2), iterations_max=20, tolerance=1e-12
+            np.zeros(2), iterations_max=20
             )
         np.testing.assert_allclose(x, np.linalg.solve(np.eye(2) - A, b), atol=1e-12)
-        self.assertLess(res, 1e-12)
+        self.assertLessEqual(res, 1.0)
 
 
 class TestNewtonAnderson(unittest.TestCase):
@@ -132,7 +149,7 @@ class TestNewtonAnderson(unittest.TestCase):
         result, residual = naa.step(x, g)
         # same behavior as Anderson if no jac
         np.testing.assert_array_equal(result, g)
-        self.assertAlmostEqual(residual, np.linalg.norm(g - x))
+        self.assertAlmostEqual(residual, naa.error(x, g - x))
 
     def test_step_with_jacobian_scalar(self):
         # Solve a scalar equation quickly:
@@ -169,15 +186,26 @@ class TestNewtonAnderson(unittest.TestCase):
             x, _ = naa.step(x, A @ x + b, A)
         np.testing.assert_allclose(x, x_star, atol=1e-12)
 
+    def test_first_step_keeps_newton_iterate(self):
+        #without history the anderson step on the newton iterate returns it,
+        #and not the fixed-point update 'g' of the previous iterate
+        A = np.array([[-1e6, 0.5], [0.0, -2.0]])
+        b = np.array([1e6, -2.0])
+        x = np.zeros(2)
+        for J in [A, A[:1, :1]]:
+            n = len(J)
+            y, _ = NewtonAnderson().step(x[:n], J @ x[:n] + b[:n], J)
+            np.testing.assert_allclose(y, np.linalg.solve(np.eye(n) - J, b[:n]), rtol=1e-12)
+
     def test_solve_scalar_equation(self):
         # Solve x = cos(x)
-        naa = NewtonAnderson(m=5)
+        naa = NewtonAnderson(m=5, tolerance_abs=1e-10, tolerance_rel=0.0)
         def func_scalar(x):
             return np.cos(x) - x
         def jac_scalar(x):
             return -np.sin(x) - 1.0  # derivative of (cos(x)-x)
         x0 = np.array([0.0])
-        x_sol, res, iters = naa.solve(func_scalar, x0, jac=jac_scalar, iterations_max=200, tolerance=1e-10)
+        x_sol, res, iters = naa.solve(func_scalar, x0, jac=jac_scalar, iterations_max=200)
         self.assertAlmostEqual(x_sol[0], 0.7390851332151607, places=7)
 
     def test_newton_lu_matches_direct_solve(self):
@@ -208,6 +236,35 @@ class TestNewtonAnderson(unittest.TestCase):
         #different matrix -> new factorization
         naa._newton(x, g, jac + np.eye(2))
         self.assertIsNot(naa._lu, cached)
+
+    def test_error_is_newton_correction(self):
+        #with a jacobian the deviation of the iterate is the newton correction,
+        #in the dense, sparse, operator and scalar paths
+        x = np.array([1.0, -2.0, 0.5])
+        g = np.array([0.3, 0.1, -0.4])
+        jac = np.array([[-2e6, 1.0, 0.0], [0.0, -3.0, 1.0], [1.0, 0.0, -2.0]])
+        dx = np.linalg.solve(jac - np.eye(3), g - x)
+        op = NewtonOperator(lambda c, r: np.linalg.solve(c * jac - np.eye(3), r), shape=(3, 3))
+        for J in [jac, sp.csc_matrix(jac), op]:
+            naa = NewtonAnderson()
+            _, err = naa._newton(x, g, J)
+            self.assertAlmostEqual(err / naa.error(x, dx), 1.0, places=12)
+        naa = NewtonAnderson()
+        _, err = naa._newton(x[:1], g[:1], jac[:1, :1])
+        self.assertAlmostEqual(err / naa.error(x[:1], (g[:1] - x[:1]) / (jac[0, 0] - 1.0)), 1.0, places=12)
+
+    def test_error_singular_newton_matrix_is_residual(self):
+        #where the newton matrix is singular there is no correction and the
+        #residual is measured, an integrator at steady state 'g = x + u' with
+        #'u != 0' is not converged
+        x = np.array([0.0, 0.0])
+        g = np.array([1e-3, 1e-3])
+        jac = np.array([[1.0 - 50.0, 0.0], [0.0, 1.0]])
+        naa = NewtonAnderson()
+        _, err = naa._newton(x, g, jac)
+        self.assertAlmostEqual(err / naa.error(x, [0.0, 1e-3]), 1.0, places=12)
+        _, err = naa._newton(x[:1], g[:1], np.array([[1.0]]))
+        self.assertAlmostEqual(err / naa.error(x[:1], g[:1]), 1.0, places=12)
 
     def test_newton_cache_cleared_on_reset(self):
         naa = NewtonAnderson()
@@ -301,13 +358,16 @@ class TestSingularNewtonMatrix(unittest.TestCase):
         """the correction stays finite where 'lu_solve' would give inf/nan"""
 
         A = np.array([[-50.0, 0.0], [0.0, 0.0]])
-        dx = _singular_step(A, np.array([1.0, 0.382]))
+        dx, rest = _singular_step(A, np.array([1.0, 0.382]))
 
         self.assertTrue(np.all(np.isfinite(dx)))
 
         #newton on the range, no correction on the null space
         self.assertAlmostEqual(dx[0], 1.0 / -50.0, places=12)
         self.assertAlmostEqual(dx[1], 0.0, places=12)
+
+        #the residual outside the range is left
+        np.testing.assert_allclose(rest, [0.0, 0.382], atol=1e-15)
 
 
     def test_newton_step_survives_singular_jacobian(self):

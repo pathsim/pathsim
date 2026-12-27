@@ -26,7 +26,8 @@ class BDF(ImplicitSolver):
 
     The coefficients assume equal timesteps. A step of another size than the
     one before it, such as a shortened last step of a run, restarts the
-    history with the startup method.
+    history with the startup method. An event restarts it as well, because
+    the solution before the event does not continue after it.
 
     Attributes
     ----------
@@ -124,10 +125,7 @@ class BDF(ImplicitSolver):
         """
         if from_engine is not None:
             #inherit tolerances from existing engine if not specified
-            if "tolerance_lte_rel" not in solver_kwargs:
-                solver_kwargs["tolerance_lte_rel"] = from_engine.tolerance_lte_rel
-            if "tolerance_lte_abs" not in solver_kwargs:
-                solver_kwargs["tolerance_lte_abs"] = from_engine.tolerance_lte_abs
+            solver_kwargs = {**from_engine.tolerances(), **solver_kwargs}
 
             #create new solver (this initializes startup in __init__)
             engine = cls(initial_value, parent, **solver_kwargs)
@@ -193,15 +191,24 @@ class BDF(ImplicitSolver):
         if initial_value is not None:
             self.initial_value = initial_value
 
-        #clear history (BDF solution buffer)
-        self.history.clear()
-        self._history_dt = None
-
         #overwrite state with initial value (ensure array format)
         self.x = np.atleast_1d(self.initial_value).copy()
 
         #reset startup solver
         self.startup.reset(initial_value)
+
+        #start without history
+        self.restart()
+
+
+    def restart(self):
+        """Restart the integration from the current state at a discontinuity.
+        The history of past timesteps is dropped, the startup method builds 
+        it up again from the current state.
+        """
+        self.history.clear()
+        self._history_dt = None
+        self._needs_startup = True
 
 
     def buffer(self, dt):
@@ -219,7 +226,7 @@ class BDF(ImplicitSolver):
         #the coefficients assume equal timesteps, a step of another size
         #restarts the history
         if self._history_dt is not None and dt != self._history_dt:
-            self.history.clear()
+            self.restart()
         self._history_dt = dt
 
         #add current solution to history
@@ -232,6 +239,27 @@ class BDF(ImplicitSolver):
         if self._needs_startup:
             self.startup.state = self.x
             self.startup.buffer(dt)
+
+
+    def fixed_point_coefficients(self, dt):
+        """Coefficients of the fixed-point map of the current step, the
+        state enters through the right hand side with the leading coefficient
+        of the multistep formula, or as in the startup method while the history
+        is too short, see 'ImplicitSolver.fixed_point_coefficients'.
+
+        Parameters
+        ----------
+        dt : float
+            integration timestep
+
+        Returns
+        -------
+        a, h : float
+            coefficients of the state and of the right hand side
+        """
+        if self._needs_startup:
+            return self.startup.fixed_point_coefficients(dt)
+        return 0.0, self.F[self.n] * dt
 
 
     def solve(self, f, J, dt):
@@ -266,8 +294,9 @@ class BDF(ImplicitSolver):
         #use the jacobian
         if J is not None:
 
-            #optimizer step with block local jacobian
-            self.x, err = self.opt.step(self.x, g, self.F[self.n] * dt * J)
+            #optimizer step with the jacobian of the fixed-point map
+            _, h = self.fixed_point_coefficients(dt)
+            self.x, err = self.opt.step(self.x, g, h * J)
 
         else:
             #optimizer step (pure)

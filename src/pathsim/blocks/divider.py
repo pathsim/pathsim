@@ -27,7 +27,7 @@ _ZERO_DIV_OPTIONS = ("warn", "raise", "clamp")
 class Divider(Block):
     """Multiplies and divides input signals (MISO).
 
-    This is the default behavior (multiply all):
+    This is the behavior with ``operations=None`` (multiply all):
 
     .. math::
 
@@ -62,7 +62,7 @@ class Divider(Block):
 
         D = Divider('**/', zero_div='raise')
 
-    Clamp the denominator to machine epsilon so the output stays finite:
+    Replace a zero denominator by machine epsilon so the output stays finite:
 
     .. code-block:: python
 
@@ -81,8 +81,8 @@ class Divider(Block):
     operations : str, optional
         String of ``*`` and ``/`` characters indicating which inputs are
         multiplied (``*``) or divided (``/``). Inputs beyond the length of
-        the string default to ``*``. Defaults to ``'*/'`` (divide second
-        input by first).
+        the string default to ``*``. ``None`` multiplies all inputs.
+        Defaults to ``'*/'`` (divide first input by second).
     zero_div : str, optional
         Behaviour when a denominator input is zero. One of:
 
@@ -92,9 +92,9 @@ class Divider(Block):
         ``'raise'``
             Raises ``ZeroDivisionError``.
         ``'clamp'``
-            Clamps the denominator magnitude to machine epsilon
-            (``numpy.finfo(float).eps``), preserving sign, so the output
-            stays large-but-finite rather than ``inf``.
+            Replaces a denominator that is exactly zero by machine epsilon
+            (``numpy.finfo(float).eps``), so the output stays finite
+            instead of ``inf``. Nonzero denominators are not changed.
 
 
     Attributes
@@ -126,7 +126,7 @@ class Divider(Block):
 
         if self.operations is None:
 
-            # Default: multiply all inputs — identical to Multiplier
+            # multiply all inputs, identical to Multiplier
             self.op_alg = Operator(
                 func=prod,
                 jac=lambda x: np.array([[

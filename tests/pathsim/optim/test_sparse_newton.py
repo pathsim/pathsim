@@ -164,8 +164,8 @@ class TestNewtonAnderson(unittest.TestCase):
 
     def test_solve_with_sparse_jacobian(self):
         J, b, x_star = _linear_problem()
-        opt = NewtonAnderson()
-        x, res, it = opt.solve(lambda x: J @ x + b - x, np.zeros(6), jac=lambda x: J, tolerance=1e-12)
+        opt = NewtonAnderson(tolerance_abs=1e-12, tolerance_rel=0.0)
+        x, res, it = opt.solve(lambda x: J @ x + b - x, np.zeros(6), jac=lambda x: J)
         np.testing.assert_allclose(x, x_star, atol=1e-9)
 
 

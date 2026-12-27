@@ -170,6 +170,14 @@ class DiagonallyImplicitRungeKutta(ImplicitSolver):
 
     Extensions and checks to also handle explicit first stages (ESDIRK) 
     and additional final evaluation coefficients (not stiffly accurate)
+
+    The slope of an implicit stage is the right hand side at the solved stage
+    value, which 'step' receives, and not the one at the last iterate of the
+    solve. With a Jacobian, the solve has converged when the Newton correction
+    is within the tolerance, and the right hand side at the last iterate
+    deviates from the one at the solved stage by the Jacobian times this
+    correction, which is large for a stiff stage and would enter the error
+    estimate and the final evaluation.
     
     Note
     ----
@@ -269,6 +277,24 @@ class DiagonallyImplicitRungeKutta(ImplicitSolver):
         return success, error_norm, timestep_rescale
 
 
+    def fixed_point_coefficients(self, dt):
+        """Coefficients of the fixed-point map of the current stage, the
+        state enters through the right hand side with the diagonal entry of
+        the butcher table, see 'ImplicitSolver.fixed_point_coefficients'.
+
+        Parameters
+        ----------
+        dt : float
+            integration timestep
+
+        Returns
+        -------
+        a, h : float
+            coefficients of the state and of the right hand side
+        """
+        return 0.0, dt * self.BT[self.stage][self.stage]
+
+
     def solve(self, f, J, dt):
         """Solves the implicit update equation using the optimizer of the engine.
 
@@ -305,11 +331,9 @@ class DiagonallyImplicitRungeKutta(ImplicitSolver):
         #use the jacobian
         if J is not None:
 
-            #most recent butcher coefficient
-            b = self.BT[self.stage][self.stage]
-
-            #optimizer step with block local jacobian
-            self.x, err = self.opt.step(self.x, x_0 + dt * slope, dt * b * J)
+            #optimizer step with the jacobian of the fixed-point map
+            _, h = self.fixed_point_coefficients(dt)
+            self.x, err = self.opt.step(self.x, x_0 + dt * slope, h * J)
 
         else:
             #optimizer step (pure)
@@ -340,9 +364,12 @@ class DiagonallyImplicitRungeKutta(ImplicitSolver):
             timestep rescale from error controller
         """
 
-        #first stage is explicit -> ESDIRK
-        if self.is_first_stage() and self.BT[0] is None:
-            self.Ks[self.stage] = f
+        #slope at the stage value, explicit first stage (ESDIRK) or solved
+        #implicit stage, see the class docstring
+        self.Ks[self.stage] = f
+
+        #the next stage solves a different implicit equation
+        self.opt.reset()
 
         #last stage, stiffly accurate and error control
         if self.is_last_stage():

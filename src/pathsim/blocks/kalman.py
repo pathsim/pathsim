@@ -94,6 +94,10 @@ class KalmanFilter(Block):
         Current state estimate :math:`\\hat{x}_k`
     P : ndarray
         Current error covariance matrix :math:`P_k`
+    x0 : ndarray
+        Initial state estimate, restored on reset
+    P0 : ndarray
+        Initial error covariance matrix, restored on reset
     n : int
         State dimension
     m : int
@@ -119,9 +123,12 @@ class KalmanFilter(Block):
         self.m, _ = H.shape  # measurement dimension
         _, self.p = (0, 0) if B is None else B.shape # control dimension
             
-        # Initial states
-        self.x = np.zeros(self.n) if x0 is None else x0
-        self.P = np.eye(self.n) if P0 is None else P0
+        # Initial states, restored on reset
+        self.x0 = np.zeros(self.n) if x0 is None else x0
+        self.P0 = np.eye(self.n) if P0 is None else P0
+
+        # Current states
+        self.x, self.P = self.x0, self.P0
 
         # Initialize io
         self.inputs.resize(self.m+self.p)
@@ -140,6 +147,13 @@ class KalmanFilter(Block):
     def __len__(self):
         #no passthrough by definition
         return 0
+
+
+    def reset(self):
+        super().reset()
+
+        #initial state estimate and covariance
+        self.x, self.P = self.x0, self.P0
 
 
     def to_checkpoint(self, prefix, recordings=False):

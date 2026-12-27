@@ -76,6 +76,30 @@ class TestAdaptiveBuffer(unittest.TestCase):
             self.assertEqual(buffer.get(i), 0 if i < d else i-d)
 
 
+    def test_get_initial_value(self):
+
+        d = 10
+
+        for y0 in [2.5, np.array([1.0, -3.0])]:
+
+            buffer = AdaptiveBuffer(d, initial_value=y0)
+
+            #empty buffer returns the initial value
+            np.testing.assert_array_equal(buffer.get(5), y0)
+
+            for i in range(3*d):
+
+                buffer.add(i, i * np.ones_like(y0))
+
+                #initial value until the delayed data arrives
+                expected = y0 if i <= d else (i-d) * np.ones_like(y0)
+                np.testing.assert_array_equal(buffer.get(i), expected)
+
+            #clearing restores the initial value
+            buffer.clear()
+            np.testing.assert_array_equal(buffer.get(5*d), y0)
+
+
     def test_get_too_large(self):
 
         d = 100

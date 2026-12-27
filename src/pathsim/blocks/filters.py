@@ -165,9 +165,11 @@ class AllpassFilter(StateSpace):
     
     .. math:: 
 
-        H(s) = \\frac{s - 2\\pi f_s}{s + 2\\pi f_s}
+        H(s) = \\frac{2\\pi f_s - s}{s + 2\\pi f_s}
 
-    where f_s is the frequency, where the 1st order allpass has a 90 deg phase shift.
+    where f_s is the frequency at which the 1st order allpass has a phase
+    shift of -90 deg. The gain at DC is 1 and the cascade of n filters
+    is H(s)^n.
     
     Parameters
     ----------

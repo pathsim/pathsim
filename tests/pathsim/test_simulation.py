@@ -12,6 +12,8 @@
 import unittest
 import numpy as np
 
+from itertools import islice
+
 from pathsim.simulation import Simulation
 
 #for testing
@@ -26,6 +28,7 @@ from pathsim.blocks import (
     Adder,
     Function,
     Constant,
+    ODE,
     )
 
 from pathsim._constants import (
@@ -33,15 +36,18 @@ from pathsim._constants import (
     SIM_TIMESTEP_MIN,
     SIM_TIMESTEP_MAX,
     SIM_TOLERANCE_FPI,
-    SIM_ITERATIONS_MAX
+    SIM_TOLERANCE_FPI_REL,
+    SIM_ITERATIONS_MAX,
+    SOL_TOLERANCE_LTE_ABS
     )
 
-from pathsim.blocks import Source, Relay
+from pathsim.blocks import Source, Relay, Counter
 from pathsim.events.schedule import Schedule
 from pathsim.events._event import Event
-from pathsim.exceptions import StopSimulation
+from pathsim.exceptions import StopSimulation, TimestepError
+from pathsim.events import ZeroCrossing
 from pathsim.blocks import WhiteNoise, Spectrum
-from pathsim.solvers import EUF, RK4, BDF2, BDF3, GEAR32
+from pathsim.solvers import RKDP54, EUF, EUB, RK4, BDF2, BDF3, GEAR32, GEAR52A, DIRK3, ESDIRK32, ESDIRK43, ESDIRK54, RKCK54
 
 
 # TESTS ================================================================================
@@ -136,7 +142,7 @@ class TestSimulation(unittest.TestCase):
         self.assertEqual(Sim.dt_min, SIM_TIMESTEP_MIN)
         self.assertEqual(Sim.dt_max, SIM_TIMESTEP_MAX)
         self.assertEqual(str(Sim.Solver()), "SSPRK22")
-        self.assertEqual(Sim.tolerance_fpi, SIM_TOLERANCE_FPI)
+        self.assertEqual(Sim.solver_kwargs["tolerance_fpi"], SIM_TOLERANCE_FPI)
         self.assertEqual(Sim.iterations_max, SIM_ITERATIONS_MAX)
         self.assertFalse(Sim.log)
 
@@ -165,8 +171,10 @@ class TestSimulation(unittest.TestCase):
         self.assertEqual(Sim.dt, 0.02)
         self.assertEqual(Sim.dt_min, 0.001)
         self.assertEqual(Sim.dt_max, 0.1)
-        self.assertEqual(Sim.tolerance_fpi, 1e-9)
-        self.assertEqual(Sim.solver_kwargs, {"tolerance_lte_rel":1e-4, "tolerance_lte_abs":1e-6})
+        self.assertEqual(Sim.solver_kwargs, {
+            "tolerance_fpi":1e-9, "tolerance_fpi_rel":SIM_TOLERANCE_FPI_REL,
+            "tolerance_lte_rel":1e-4, "tolerance_lte_abs":1e-6
+            })
         self.assertEqual(Sim.iterations_max, 100)
 
         #test specific initialization with connection override
@@ -767,6 +775,29 @@ class TestSimulationEvents(unittest.TestCase):
         self.assertEqual(Sim.time, 0.0)
 
 
+    def test_event_of_last_timestep_is_resolved_once(self):
+        """a zero crossing in the last timestep of a run is resolved once,
+        also when a second run continues the simulation"""
+
+        t_evt = 0.995
+        Src = Source(lambda t: t - t_evt)
+        Cnt = Counter()
+        Sim = Simulation(
+            blocks=[Src, Cnt],
+            connections=[Connection(Src, Cnt)],
+            dt=0.01,
+            Solver=RK4,
+            log=False
+            )
+
+        Sim.run(duration=1.0)
+        Sim.run(duration=1.0)
+
+        self.assertEqual(len(Cnt.E), 1)
+        self.assertAlmostEqual(list(Cnt.E)[0], t_evt)
+        self.assertEqual(Cnt.outputs[0], 1)
+
+
 class TestSimulationAdvanced(unittest.TestCase):
     """Test advanced simulation features"""
 
@@ -1001,6 +1032,87 @@ class TestSimulationAdvanced(unittest.TestCase):
         self.assertGreater(len(results), 0)
 
 
+    def test_stop_simulation_in_event_time_matches_states(self):
+        """StopSimulation of an event action ends the run at the end of the
+        timestep, the time belongs to the states"""
+
+        def stop(t):
+            raise StopSimulation("stop")
+
+        for Solver in [RK4, RKDP54, BDF2]:
+            with self.subTest(solver=Solver.__name__):
+                src, integ = Constant(1.0), Integrator(0.0)
+                sim = Simulation(
+                    blocks=[src, integ],
+                    connections=[Connection(src, integ)],
+                    events=[Schedule(t_start=0.255, func_act=stop)],
+                    dt=0.01, Solver=Solver, log=False
+                    )
+                sim.run(1.0)
+
+                self.assertFalse(sim._active)
+                self.assertLess(sim.time, 1.0)
+
+                #the state of x'=1 from zero is the time
+                self.assertAlmostEqual(float(integ.engine.state[0]), sim.time, 10)
+
+                #a following run continues from the same instant
+                sim.run(0.1)
+                self.assertAlmostEqual(float(integ.engine.state[0]), sim.time, 10)
+
+
+    def test_stop_simulation_in_event_restarts_multistep_solver(self):
+        """An event that changes a state and then stops the simulation
+        restarts the solver, a following run does not use the old history"""
+
+        for Solver in [RK4, BDF2]:
+            with self.subTest(solver=Solver.__name__):
+                src, integ = Constant(1.0), Integrator(0.0)
+
+                def reset_and_stop(t):
+                    integ.engine.set(0.0)
+                    raise StopSimulation("stop")
+
+                sim = Simulation(
+                    blocks=[src, integ],
+                    connections=[Connection(src, integ)],
+                    events=[Schedule(t_start=0.255, func_act=reset_and_stop)],
+                    dt=0.01, Solver=Solver, log=False
+                    )
+                sim.run(1.0)
+                self.assertAlmostEqual(float(np.ravel(integ.engine.state)[0]), 0.0, 10)
+
+                t_stop = sim.time
+                sim.run(0.24)
+                self.assertAlmostEqual(float(np.ravel(integ.engine.state)[0]), sim.time - t_stop, 8)
+
+
+    def test_stop_simulation_in_stage_reverts_to_start(self):
+        """StopSimulation of a block update in a stage ends the run at the
+        start of the timestep with the solvers reverted"""
+
+        for Solver in [RK4, RKDP54]:
+            with self.subTest(solver=Solver.__name__):
+                src, integ = Constant(1.0), Integrator(0.0)
+
+                def guard(x):
+                    if x > 0.2:
+                        raise StopSimulation("stop")
+                    return x
+
+                blk = Function(guard)
+                sim = Simulation(
+                    blocks=[src, integ, blk],
+                    connections=[Connection(src, integ), Connection(integ, blk)],
+                    dt=0.01, Solver=Solver, log=False
+                    )
+                sim.run(1.0)
+
+                self.assertFalse(sim._active)
+                self.assertLess(sim.time, 1.0)
+                self.assertAlmostEqual(float(integ.engine.state[0]), sim.time, 10)
+
+
     def test_stop_simulation_no_exception_normal_run(self):
         """Regression: normal run without StopSimulation completes fully"""
 
@@ -1050,6 +1162,24 @@ class TestSimulationAdvanced(unittest.TestCase):
         #should have yielded results
         self.assertGreater(len(results), 0)
         self.assertAlmostEqual(self.Sim.time, 0.2, 1)
+
+
+    def test_run_realtime_reset_after_run(self):
+        """Test run_realtime with reset is paced from the time of the reset"""
+
+        import time
+
+        self.Sim.run(5.0)
+
+        speed, duration = 2.0, 0.2
+        start = time.perf_counter()
+        for _ in self.Sim.run_realtime(duration=duration, reset=True, speed=speed):
+            pass
+        elapsed = time.perf_counter() - start
+
+        #the last timestep starts when the paced time has passed its start
+        self.assertAlmostEqual(self.Sim.time, duration, 10)
+        self.assertGreaterEqual(elapsed, (duration - self.Sim.dt) / speed)
 
 
 class TestSimulationRuntimeMutation(unittest.TestCase):
@@ -1515,7 +1645,173 @@ class TestSimulationStageReuse(unittest.TestCase):
         self.assertEqual(x[-1], x[-5])
 
 
+class TestSimulationScaleInvariance(unittest.TestCase):
+    """The implicit solves converge relative to the states, so a model
+    gives the same result at any scale of its states when the absolute
+    tolerances are scaled with it"""
+
+    def _run(self, Solver, scale, **kwargs):
+        #dx/dt = -x^2 / s with x(0) = s, exact x(10) / s = 1 / 11
+        ode = ODE(lambda x, u, t: -x**2 / scale, initial_value=scale)
+        sim = Simulation([ode], [], Solver=Solver, log=False, **kwargs)
+        stats = sim.run(10)
+        return ode.engine.get()[0] / scale, stats["total_steps"]
+
+    def test_implicit_solve_scale_invariant(self):
+        for Solver in [ESDIRK43, GEAR52A]:
+            with self.subTest(Solver.__name__):
+                x_ref, steps_ref = self._run(Solver, 1.0)
+                for scale in [1e-8, 1e6, 1e10]:
+                    #the absolute tolerances scale with the states, the relative ones stay
+                    x, steps = self._run(
+                        Solver, scale, 
+                        tolerance_lte_abs=SOL_TOLERANCE_LTE_ABS * scale, 
+                        tolerance_fpi=SIM_TOLERANCE_FPI * scale
+                        )
+                    self.assertAlmostEqual(x, x_ref, places=9)
+                    self.assertEqual(steps, steps_ref)
+
+
+class TestSimulationOpposingFlows(unittest.TestCase):
+    """A state that is the small difference of two large opposing flows, the
+    overpressure 'q' of a gas volume with 'dq/dt = k (G - C q)' and 'k = R T / V',
+    with the numbers of one node of a Pd-Ag permeator (q in Pa). The rounding
+    error of the residual of an implicit step is about 'eps h k G', above the
+    tolerance for steps longer than about 1 s, while the Newton correction
+    resolves the state to machine precision (#320)"""
+
+    k, C, G = 7.655e7, 1e-2, 0.048
+
+    def _run(self, Solver, dt, adaptive, **kwargs):
+        src = Constant(self.G)
+        ode = ODE(
+            lambda x, u, t: self.k * (u - self.C * x), 0.0,
+            lambda x, u, t: -self.k * self.C * np.eye(1)
+            )
+        sim = Simulation(
+            [src, ode], [Connection(src, ode)], Solver=Solver, dt=dt, log=False, **kwargs
+            )
+        sim.run(200, adaptive=adaptive)
+        return sim, ode.engine.get()[0]
+
+    def test_implicit_solves_converge(self):
+        #fixed steps of 20 s, every implicit solve converges
+        for Solver in [EUB, BDF2, GEAR52A, DIRK3, ESDIRK32, ESDIRK43, ESDIRK54]:
+            with self.subTest(Solver.__name__):
+                sim, _ = self._run(Solver, 20.0, False, diagnostics="history")
+                for snapshot in sim.diagnostics_history:
+                    self.assertLessEqual(max(snapshot.solve_residuals.values()), 1.0)
+
+    def test_steady_overpressure(self):
+        #the steady overpressure 'G / C' within the fixed-point tolerance
+        _, q = self._run(ESDIRK43, 0.01, True)
+        q_ss = self.G / self.C
+        self.assertLessEqual(abs(q - q_ss), SIM_TOLERANCE_FPI + SIM_TOLERANCE_FPI_REL * q_ss)
+
+
 # RUN TESTS LOCALLY ====================================================================
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
+
+class TestSimulationMinimumTimestep(unittest.TestCase):
+    """An adaptive timestep at 'dt_min' has no smaller timestep to retry with.
+    The runs are consumed for at most 'steps' timesteps, so that a run that
+    retries the same timestep fails the test instead of running forever."""
+
+    steps = 10000
+
+    def _run(self, Sim, duration):
+        """consume at most 'steps' timesteps of an adaptive run"""
+        for _ in islice(Sim._run_loop(duration, reset=False, adaptive=True), self.steps):
+            pass
+
+    def _stiff(self, dt_min):
+        """'x' = -1e4 x' with an explicit solver, stable for 'dt' below about 3e-4"""
+        ode = ODE(lambda x, u, t: -1e4 * x, 1.0)
+        Sim = Simulation(
+            [ode], [], Solver=RKCK54, dt=1e-2, dt_min=dt_min, log=False, diagnostics=True
+            )
+        return Sim, ode
+
+    def test_error_control_rejects_dt_min(self):
+        """the run ends with the scaled errors of the blocks that reject the
+        timestep, at the time and in the state of the last accepted timestep"""
+
+        Sim, ode = self._stiff(dt_min=1e-3)
+
+        with self.assertRaises(TimestepError) as ctx:
+            self._run(Sim, 1.0)
+
+        errors = ctx.exception.errors
+        self.assertEqual(list(errors), [ode])
+        self.assertGreater(errors[ode], 1.0)
+
+        self.assertEqual(Sim.time, 0.0)
+        self.assertEqual(ode.state, 1.0)
+
+        #the rejected step is in the diagnostics snapshot
+        suc, err, _ = Sim.diagnostics.step_errors[ode]
+        self.assertFalse(suc)
+        self.assertEqual(err, errors[ode])
+
+    def test_rejected_steps_above_dt_min_are_retried(self):
+        """the same system with 'dt_min' below the stability limit finishes"""
+
+        Sim, ode = self._stiff(dt_min=1e-6)
+        self._run(Sim, 1e-2)
+
+        self.assertAlmostEqual(Sim.time, 1e-2)
+
+    def test_event_at_dt_min_is_resolved(self):
+        """an event function with a jump is never close to zero, the event is
+        resolved at the end of the timestep at 'dt_min' that contains it"""
+
+        t_jump, dt_min = 0.3, 1e-3
+        src = Source(lambda t: 1.0 if t > t_jump else -1.0)
+        ode = ODE(lambda x, u, t: -x, 1.0)
+        evt = ZeroCrossing(func_evt=lambda t: src.outputs[0])
+        Sim = Simulation(
+            [src, ode], [], [evt], Solver=RKCK54, dt=1e-2, dt_min=dt_min, log=False
+            )
+        self._run(Sim, 1.0)
+
+        self.assertAlmostEqual(Sim.time, 1.0)
+        (t_evt,) = list(evt)
+        self.assertGreater(t_evt, t_jump)
+        self.assertLessEqual(t_evt, t_jump + dt_min)
+
+    def test_event_at_spacing_is_resolved(self):
+        """the timesteps that approach a crossing from before it end at the
+        spacing of the floating point numbers at the time, which is larger
+        than the default 'dt_min' from 't = 1' on, and the crossing is
+        resolved at the end of the timestep at the spacing"""
+
+        src = Source(lambda t: np.sin(2*np.pi*t))
+        evt = ZeroCrossing(func_evt=lambda t: src.outputs[0] - 0.3)
+        Sim = Simulation([src], [], [evt], Solver=RKCK54, dt=1e-2, log=False)
+        self._run(Sim, 3.0)
+
+        self.assertAlmostEqual(Sim.time, 3.0)
+        t_evts = list(evt)
+        self.assertEqual(len(t_evts), 6)
+        for t_evt in t_evts:
+            self.assertLessEqual(abs(np.sin(2*np.pi*t_evt) - 0.3), evt.tolerance)
+
+    def test_error_control_rejects_spacing(self):
+        """without 'dt_min', the run ends when the error control rejects the
+        timestep at the spacing of the floating point numbers at the time"""
+
+        Sim, ode = self._stiff(dt_min=0.0)
+
+        #the spacing at 't0' is above the stability limit
+        t0 = 1e13
+        Sim.reset(time=t0)
+
+        with self.assertRaises(TimestepError) as ctx:
+            self._run(Sim, 1.0)
+
+        self.assertEqual(list(ctx.exception.errors), [ode])
+        self.assertEqual(Sim.time, t0)
+        self.assertEqual(ode.state, 1.0)

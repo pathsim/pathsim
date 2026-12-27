@@ -12,6 +12,7 @@
 import numpy as np
 
 from .. _constants import EVT_TOLERANCE
+from ..utils.icons import icon
 
 
 # EVENT MANAGER CLASS ===================================================================
@@ -106,6 +107,20 @@ class Event:
 
     def __bool__(self):
         return self._active
+
+
+    @classmethod
+    def icon(cls):
+        """SVG icon of the event for graphical editors such as PathView, see
+        :func:`.icons.icon`.
+
+        Returns
+        -------
+        icon : str | None
+            SVG markup of the icon, 'None' if the package has no icon for
+            the event
+        """
+        return icon(cls)
 
 
     # external methods ------------------------------------------------------------------
@@ -221,10 +236,11 @@ class Event:
         npz_data : dict
             numpy arrays keyed by path
         """
-        #extract history eval value
+        #extract history eval value, a numpy scalar or an array of one 
+        #value (an event function that reads a block output) as python scalar
         hist_eval, hist_time = self._history
         if hist_eval is not None and hasattr(hist_eval, 'item'):
-            hist_eval = float(hist_eval)
+            hist_eval = hist_eval.item()
 
         json_data = {
             "type": self.__class__.__name__,

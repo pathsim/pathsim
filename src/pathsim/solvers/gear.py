@@ -10,6 +10,9 @@
 import numpy as np
 
 from collections import deque
+from functools import lru_cache
+
+from scipy.optimize import brentq
 
 from ._solver import ImplicitSolver
 from .esdirk32 import ESDIRK32
@@ -79,6 +82,52 @@ def compute_bdf_coefficients(order, timesteps):
     return 1 / alphas[0], -alphas[1:] / alphas[0]
 
 
+@lru_cache(maxsize=None)
+def compute_bdf_stability_limit(order):
+    """Computes the largest ratio of consecutive timesteps for which the
+    variable timestep backward differentiation formula of a given order
+    is zero-stable when every timestep grows by this ratio.
+
+    On such a grid the coefficients are the same at every timestep and
+    the formula is zero-stable while the roots of its characteristic
+    polynomial, apart from the root at one, stay within the unit circle.
+    The limit is the ratio that puts the largest of them onto the circle,
+    which is :math:`1 + \\sqrt{2}` for the 2nd order formula and the
+    golden ratio for the 3rd order formula.
+
+    Parameters
+    ----------
+    order : int
+        order of the integration scheme
+
+    Returns
+    -------
+    ratio : float
+        largest stable ratio of consecutive timesteps
+    """
+
+    #one step methods have no parasitic roots
+    if order < 2:
+        return np.inf
+
+    def growth(ratio):
+
+        #coefficients for timesteps that grow by 'ratio' (h_{n-j}; j=0,...,order-1)
+        _, alpha = compute_bdf_coefficients(order, ratio ** -np.arange(order, dtype=float))
+
+        #characteristic polynomial without the root at one (consistency)
+        parasitic, _ = np.polydiv([1.0, *-alpha], [1.0, -1.0])
+
+        return np.max(np.abs(np.roots(parasitic))) - 1.0
+
+    #bracket the limit, starting from constant timesteps
+    lower, upper = 1.0, 2.0
+    while growth(upper) < 0.0:
+        lower, upper = upper, 2.0 * upper
+
+    return brentq(growth, lower, upper)
+
+
 # BASE GEAR SOLVER =====================================================================
 
 class GEAR(ImplicitSolver):
@@ -90,6 +139,12 @@ class GEAR(ImplicitSolver):
 
     The adaptive timestep BDF coefficients are dynamically computed at the 
     beginning of each timestep from the buffered previous timsteps.
+
+    The timestep grows from one step to the next by at most the ratio up
+    to which the formula of the current order is zero-stable.
+
+    An event restarts the history with the startup method, because the
+    solution before the event does not continue after it.
 
     Notes
     -----
@@ -189,10 +244,7 @@ class GEAR(ImplicitSolver):
         """
         if from_engine is not None:
             #inherit tolerances from existing engine if not specified
-            if "tolerance_lte_rel" not in solver_kwargs:
-                solver_kwargs["tolerance_lte_rel"] = from_engine.tolerance_lte_rel
-            if "tolerance_lte_abs" not in solver_kwargs:
-                solver_kwargs["tolerance_lte_abs"] = from_engine.tolerance_lte_abs
+            solver_kwargs = {**from_engine.tolerances(), **solver_kwargs}
 
             #create new solver (this initializes startup in __init__)
             engine = cls(initial_value, parent, **solver_kwargs)
@@ -289,15 +341,24 @@ class GEAR(ImplicitSolver):
         if initial_value is not None:
             self.initial_value = initial_value
 
-        #clear buffers
-        self.history.clear()
-        self.history_dt.clear()
-
         #overwrite state with initial value (ensure array format)
         self.x = np.atleast_1d(self.initial_value).copy()
 
         #reset startup solver
         self.startup.reset(initial_value)
+
+        #start without history
+        self.restart()
+
+
+    def restart(self):
+        """Restart the integration from the current state at a discontinuity.
+        The history of past timesteps is dropped, the startup method builds
+        it up again from the current state.
+        """
+        self.history.clear()
+        self.history_dt.clear()
+        self._needs_startup = True
 
 
     def buffer(self, dt):
@@ -318,11 +379,12 @@ class GEAR(ImplicitSolver):
         self.history.appendleft(self.x)
         self.history_dt.appendleft(dt)
 
-        #flag for startup method
-        self._needs_startup = len(self.history) < self.n
+        #flag for startup method, the history is not full
+        self._needs_startup = len(self.history) < self.history.maxlen
 
-        #buffer with startup method
+        #buffer with startup method, starting from the current state
         if self._needs_startup:
+            self.startup.state = self.x
             self.startup.buffer(dt)
 
         #precompute coefficients here, where buffers are available
@@ -332,6 +394,21 @@ class GEAR(ImplicitSolver):
 
 
     # methods for adaptive timestep solvers --------------------------------------------
+
+    @property
+    def scale_max(self):
+        """Largest rescale factor of the timestep. The timesteps in the
+        history enter the coefficients, so the growth of the timestep is
+        limited by the zero-stability of the formula of the current order,
+        see 'compute_bdf_stability_limit'.
+
+        Returns
+        -------
+        scale : float
+            max allowed timestep rescale factor
+        """
+        return min(SOL_SCALE_MAX, compute_bdf_stability_limit(self.n))
+
 
     def revert(self):
         """Revert integration engine to previous timestep, this is only 
@@ -388,12 +465,33 @@ class GEAR(ImplicitSolver):
         timestep_rescale = self.beta / error_norm ** (1/self.n)
 
         #clip the rescale factor to a reasonable range
-        timestep_rescale = np.clip(timestep_rescale, SOL_SCALE_MIN, SOL_SCALE_MAX)
+        timestep_rescale = np.clip(timestep_rescale, SOL_SCALE_MIN, self.scale_max)
 
         return success, error_norm, timestep_rescale
 
 
     # methods for timestepping ---------------------------------------------------------
+
+    def fixed_point_coefficients(self, dt):
+        """Coefficients of the fixed-point map of the current step, the
+        state enters through the right hand side with the leading coefficient
+        of the multistep formula, or as in the startup method while the history
+        is too short, see 'ImplicitSolver.fixed_point_coefficients'.
+
+        Parameters
+        ----------
+        dt : float
+            integration timestep
+
+        Returns
+        -------
+        a, h : float
+            coefficients of the state and of the right hand side
+        """
+        if self._needs_startup:
+            return self.startup.fixed_point_coefficients(dt)
+        return 0.0, self.F[self.n] * dt
+
 
     def solve(self, f, J, dt):
         """Solves the implicit update equation using the optimizer of the engine.
@@ -428,8 +526,9 @@ class GEAR(ImplicitSolver):
         #use the jacobian
         if J is not None:
 
-            #optimizer step with block local jacobian
-            self.x, err = self.opt.step(self.x, g, self.F[self.n] * dt * J)
+            #optimizer step with the jacobian of the fixed-point map
+            _, h = self.fixed_point_coefficients(dt)
+            self.x, err = self.opt.step(self.x, g, h * J)
 
         else:
             #optimizer step (pure)
@@ -437,6 +536,38 @@ class GEAR(ImplicitSolver):
 
         #return the fixed-point residual
         return err
+
+
+    def _step_startup(self, f, dt):
+        """Finalizes the timestep with the startup method while the history
+        is too short. These timesteps fill the history, so their growth is
+        limited as for the multistep formula itself, see 'scale_max'.
+
+        Parameters
+        ----------
+        f : array_like
+            evaluation of function
+        dt : float 
+            integration timestep
+
+        Returns 
+        -------
+        success : bool
+            True if the timestep was successful
+        error : float
+            estimated error of the internal error controller
+        scale : float | None
+            estimated timestep rescale factor for error control,
+            None for the intermediate stages of the startup method
+        """
+        success, error_norm, timestep_rescale = self.startup.step(f, dt)
+        self.x = self.startup.get()
+
+        #no rescale before the final stage of the startup method
+        if timestep_rescale is None:
+            return success, error_norm, None
+
+        return success, error_norm, min(timestep_rescale, self.scale_max)
 
 
     def step(self, f, dt):
@@ -463,9 +594,7 @@ class GEAR(ImplicitSolver):
 
         #not enough history for full order -> step with startup method
         if self._needs_startup:
-            suc, err, scl = self.startup.step(f, dt)
-            self.x = self.startup.get()
-            return suc, err, scl
+            return self._step_startup(f, dt)
 
         #estimate truncation error from lower order solution
         tr = self.x - self.F[self.m] * dt * f
@@ -692,46 +821,23 @@ class GEAR52A(GEAR):
     def __init__(self, *solver_args, **solver_kwargs):
         super().__init__(*solver_args, **solver_kwargs)
 
-        #initial integration order
-        self.n = 2
-
         #minimum and maximum BDF order to select
         self.n_min, self.n_max = 2, 5
+
+        #initial integration order
+        self.n = self.n_min
 
         #gear, here 6
         self.history = deque([], maxlen=6)
         self.history_dt = deque([], maxlen=6)
 
 
-    def buffer(self, dt):
-        """Buffer the state and timestep. Dynamically precompute 
-        the variable timestep BDF coefficients on the fly for the 
-        current timestep.
-        
-        Parameters
-        ----------
-        dt : float
-            integration timestep
+    def restart(self):
+        """Restart the integration from the current state at a discontinuity
+        with the startup method and the minimum order, see 'GEAR.restart'.
         """
-
-        #reset optimizer
-        self.opt.reset()
-    
-        #add to histories (solution and timestep)            
-        self.history.appendleft(self.x)
-        self.history_dt.appendleft(dt)
-
-        #flag for startup method
-        self._needs_startup = len(self.history) < 6
-
-        #buffer with startup method
-        if self._needs_startup:
-            self.startup.buffer(dt)
-
-        #precompute coefficients here, where buffers are available
-        self.F, self.K = {}, {}
-        for n, _ in enumerate(self.history_dt, 1):
-            self.F[n], self.K[n] = compute_bdf_coefficients(n, np.array(self.history_dt))
+        super().restart()
+        self.n = self.n_min
 
 
     # methods for adaptive timestep solvers --------------------------------------------
@@ -780,9 +886,6 @@ class GEAR52A(GEAR):
         #compute timestep scale factor using accuracy order of truncation error
         timestep_rescale = self.beta / error_norm_m ** (1/self.n)  
 
-        #clip the rescale factor to a reasonable range
-        timestep_rescale = np.clip(timestep_rescale, SOL_SCALE_MIN, SOL_SCALE_MAX)
-
         #decrease the order if smaller order is more accurate (stability)
         if error_norm_m < error_norm_p:
             self.n = max(self.n-1, self.n_min)
@@ -791,54 +894,13 @@ class GEAR52A(GEAR):
         else:
             self.n = min(self.n+1, self.n_max)
 
+        #clip the rescale factor to a reasonable range (for the order of the next step)
+        timestep_rescale = np.clip(timestep_rescale, SOL_SCALE_MIN, self.scale_max)
+
         return success, error_norm_p, timestep_rescale
 
 
     # methods for timestepping ---------------------------------------------------------
-
-    def solve(self, f, J, dt):
-        """Solves the implicit update equation using the optimizer of the engine.
-        
-        Parameters
-        ----------
-        f : array_like
-            evaluation of function
-        J : array_like
-            evaluation of jacobian of function
-        dt : float 
-            integration timestep
-
-        Returns
-        -------
-        err : float
-            residual error of the fixed point update equation
-
-        """
-
-        #not enough history for full order -> solve with startup method
-        if self._needs_startup:
-            err = self.startup.solve(f, J, dt)
-            self.x = self.startup.get()
-            return err
-        
-        #fixed-point function update (faster then sum comprehension)
-        g = self.F[self.n] * dt * f
-        for b, k in zip(self.history, self.K[self.n]):
-            g = g + b * k
-
-        #use the jacobian
-        if J is not None:
-
-            #optimizer step with block local jacobian
-            self.x, err = self.opt.step(self.x, g, self.F[self.n] * dt * J)
-
-        else:
-            #optimizer step (pure)
-            self.x, err = self.opt.step(self.x, g, None)
-
-        #return the fixed-point residual
-        return err
-
 
     def step(self, f, dt):
         """Finalizes the timestep by resetting the solver for the implicit 
@@ -866,9 +928,7 @@ class GEAR52A(GEAR):
 
         #not enough history for full order -> step with startup method
         if self._needs_startup:
-            suc, err, scl = self.startup.step(f, dt)
-            self.x = self.startup.get()
-            return suc, err, scl
+            return self._step_startup(f, dt)
 
         #lower and higher order
         n_m, n_p = self.n - 1, self.n + 1 

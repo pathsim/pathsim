@@ -11,6 +11,7 @@ import unittest
 import numpy as np
 
 from pathsim.blocks.constraint import AlgebraicConstraint
+from pathsim.exceptions import ConvergenceError
 
 from tests.pathsim.blocks._embedding import Embedding
 
@@ -115,6 +116,45 @@ class TestAlgebraicConstraint(unittest.TestCase):
         np.testing.assert_array_equal(AC.outputs.to_array(), AC.x0)
 
 
+    def test_unconverged_solve_raises(self):
+        #warm start at the zero slope of x**2 - u, the solve cannot leave it
+        AC = AlgebraicConstraint(lambda x, u: x**2 - u, x0=0.0)
+        AC.inputs[0] = 4.0
+        AC.update(0)
+
+        with self.assertRaises(ConvergenceError):
+            AC.sample(0, 0.01)
+
+        #no root of x**2 + 1 at all
+        AC = AlgebraicConstraint(lambda x, u: x**2 + 1.0, x0=1.0)
+        AC.update(0)
+        with self.assertRaises(ConvergenceError):
+            AC.sample(0, 0.01)
+
+        #reset clears the residual
+        AC.reset()
+        AC.sample(0, 0.01)
+
+
+    def test_converged_solve_with_large_values_does_not_raise(self):
+        #rounding keeps the residual above the absolute tolerance at large values
+        AC = AlgebraicConstraint(lambda x, u: x**2 - u, x0=1e5)
+        AC.inputs[0] = 1e10 + 12345
+        AC.update(0)
+        AC.sample(0, 0.01)
+        self.assertAlmostEqual(AC.outputs[0]**2 / (1e10 + 12345), 1.0, places=12)
+
+    def test_sampling_does_not_change_outputs(self):
+        #the residual check must not force a new evaluation after sampling
+        AC = AlgebraicConstraint(lambda x, u: x**2 - u, x0=1.0)
+        self.assertFalse(AC._samples_outputs)
+
+    def test_sample_before_update(self):
+        #a fresh block has no failed solve to report
+        AC = AlgebraicConstraint(lambda x, u: x**2 - u, x0=1.0)
+        AC.sample(0, 0.01)
+
+
     def test_info(self):
         #metadata introspection is available like for every block
         info = AlgebraicConstraint.info()
@@ -143,6 +183,48 @@ class TestAlgebraicConstraint(unittest.TestCase):
 
         time, [data] = sco.read()
         np.testing.assert_allclose(data, np.sqrt(2.0), atol=1e-6)
+
+
+    def test_simulation_algebraic_loop_not_silent(self):
+        #the loop of the constraint ends at a point with zero slope, the run
+        #must raise instead of finishing with a residual of -5
+        from pathsim import Simulation, Connection
+        from pathsim.blocks import Constant, Adder
+
+        source, error, total = Constant(10.0), Adder("+-"), Adder()
+        root = AlgebraicConstraint(lambda x, u: x**2 - u, x0=1.0)
+
+        sim = Simulation(
+            blocks=[source, error, total, root],
+            connections=[
+                Connection(source, error),
+                Connection(error, root, total),
+                Connection(root, total[1]),
+                Connection(total, error[1])
+                ],
+            dt=0.01,
+            log=False
+            )
+
+        with self.assertRaises(ConvergenceError):
+            sim.run(0.1)
+
+
+    def test_transient_unconverged_solve_is_not_checked(self):
+        #the inputs of an iterating loop can have no root for the constraint
+        #before the loop ends at a valid one, only the last solve is checked
+        AC = AlgebraicConstraint(
+            lambda x, u: x - u if u[0] > 0 else x**2 + 1.0, x0=1.0
+            )
+        AC.inputs[0] = -1.0
+        AC.update(0)
+        with self.assertRaises(ConvergenceError):
+            AC.sample(0, 0.01)
+
+        AC.inputs[0] = 4.0
+        AC.update(0)
+        AC.sample(0, 0.01)
+        self.assertAlmostEqual(AC.outputs[0], 4.0, 9)
 
 
 # RUN TESTS LOCALLY ====================================================================

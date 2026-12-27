@@ -66,6 +66,20 @@ class TestSchedule(unittest.TestCase):
         self.assertEqual(S.estimate(13), 9)
 
 
+    def test_no_estimate_after_the_end(self):
+
+        S = Schedule(
+            t_start=2,
+            t_end=5,
+            t_period=2
+            )
+
+        S.resolve(2)
+        S.resolve(4)
+
+        self.assertIsNone(S.estimate(4))
+
+
     def test_detect(self):
 
         S = Schedule(
@@ -260,6 +274,25 @@ class TestScheduleList(unittest.TestCase):
 
         self.assertEqual(S.estimate(1), 2)
         self.assertEqual(S.estimate(2), 1)
+
+
+    def test_no_estimate_after_the_last_event(self):
+
+        S = ScheduleList(
+            times_evt=[1, 3]
+            )
+
+        S.resolve(1)
+        S.resolve(3)
+
+        self.assertIsNone(S.estimate(3))
+
+        #no event left, the event deactivates itself
+        S.buffer(3)
+        d, c, r = S.detect(4)
+
+        self.assertFalse(d)
+        self.assertFalse(S)
 
 
     def test_detect(self):

@@ -44,13 +44,17 @@ def num_jac(func, x, r=1e-3, tol=1e-8):
     #stepsize relative to value with an absolute floor
     H = np.clip(abs(r*x), tol, None)
 
+    #function values as arrays, 'func' may return tuples or lists
+    def _f(_x):
+        return np.asarray(func(_x))
+
     #catch scalar case (gradient)
     if np.isscalar(x):
-        return 0.5 * (func(x + H) - func(x - H)) / H
+        return 0.5 * (_f(x + H) - _f(x - H)) / H
     
     #perturbation matrix and jacobian
     return 0.5 * np.array(
-        [(func(x + hv) - func(x - hv)) / h 
+        [(_f(x + hv) - _f(x - hv)) / h 
             for hv, h in zip(np.diag(H), H)]
         ).T
 

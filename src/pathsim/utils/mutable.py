@@ -58,7 +58,7 @@ def _do_reinit(block):
     # restore engine
     if engine is not None:
         old_dim = len(engine)
-        new_dim = len(np.atleast_1d(block.initial_value)) if hasattr(block, 'initial_value') else 0
+        new_dim = len(np.atleast_1d(block.initial_value))
 
         if old_dim == new_dim:
             # same dimension - restore the entire engine
@@ -68,9 +68,8 @@ def _do_reinit(block):
             block.engine = type(engine).create(
                 block.initial_value,
                 parent=engine.parent,
+                **engine.tolerances()
             )
-            block.engine.tolerance_lte_abs = engine.tolerance_lte_abs
-            block.engine.tolerance_lte_rel = engine.tolerance_lte_rel
 
     # registers, ports and passthrough may have changed
     block._structure_changed()

@@ -13,8 +13,12 @@ import unittest
 import logging
 import tempfile
 import os
+import io
 
-from pathsim.utils.logger import LoggerManager
+from contextlib import redirect_stdout
+
+from pathsim.utils.logger import LoggerManager, SwitchedLogger
+from pathsim.simulation import Simulation
 
 
 # TESTS ================================================================================
@@ -356,6 +360,75 @@ class TestLoggerManager(unittest.TestCase):
 
         # Same instance
         self.assertIs(mgr1, mgr2)
+
+
+class TestSwitchedLogger(unittest.TestCase):
+    """
+    Test the logger of an object that follows the 'log' attribute of the object
+    """
+
+    def setUp(self):
+        """Reset LoggerManager singleton between tests"""
+        LoggerManager._instance = None
+        LoggerManager._initialized = False
+
+        logger = logging.getLogger("pathsim")
+        logger.handlers.clear()
+        logger.setLevel(logging.NOTSET)
+
+
+    def tearDown(self):
+        """Close the output of the loggers"""
+        LoggerManager().configure(enabled=False)
+
+
+    def test_follows_owner(self):
+        """Test that the messages follow the 'log' attribute of the owner"""
+
+        class Owner:
+            log = True
+
+        owner = Owner()
+
+        with redirect_stdout(io.StringIO()) as output:
+            mgr = LoggerManager(enabled=True)
+            logger = SwitchedLogger(mgr.get_logger("test"), owner)
+
+            logger.info("first")
+            owner.log = False
+            logger.info("second")
+            logger.error("third")
+            owner.log = True
+            logger.warning("fourth")
+
+        messages = [line.split(" - ", 2)[2] for line in output.getvalue().splitlines()]
+        self.assertEqual(messages, ["first", "fourth"])
+
+
+    def test_simulations_follow_their_own_log(self):
+        """Test that a simulation logs by its own 'log', whatever the 'log'
+        of the simulations before and beside it"""
+
+        with redirect_stdout(io.StringIO()) as output:
+
+            #the first simulation of the process does not log
+            quiet = Simulation(log=False)
+            quiet.reset()
+            self.assertEqual(output.getvalue(), "")
+
+            #a later one logs
+            logging_ = Simulation(log=True)
+            self.assertIn("LOGGING (log: True)", output.getvalue())
+
+            #and another one without log beside it stays silent
+            position = len(output.getvalue())
+            another = Simulation(log=False)
+            another.reset()
+            quiet.reset()
+            self.assertEqual(output.getvalue()[position:], "")
+
+            logging_.reset()
+            self.assertIn("RESET (time: 0.0)", output.getvalue()[position:])
 
 
 # RUN TESTS LOCALLY ====================================================================

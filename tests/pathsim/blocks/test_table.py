@@ -293,6 +293,20 @@ class TestLUT1D(unittest.TestCase):
         self.assertAlmostEqual(lut.outputs[0], 0.5, places=6)
         self.assertAlmostEqual(lut.outputs[1], 5, places=6)
 
+    def test_fill_value(self):
+        """Test that a numeric fill value is the output outside the range"""
+        lut = LUT1D([0.0, 1.0, 2.0], [0.0, 1.0, 4.0], fill_value=-1.0)
+
+        for u in [-1.0, 3.0]:
+            lut.inputs[0] = u
+            lut.update(0)
+            self.assertEqual(lut.outputs[0], -1.0)
+
+        #inside the range the table is interpolated
+        lut.inputs[0] = 1.5
+        lut.update(0)
+        self.assertEqual(lut.outputs[0], 2.5)
+
     def test_inheritance_from_function(self):
         """Test that LUT1D properly inherits from Function block"""
         points = np.array([0, 1])

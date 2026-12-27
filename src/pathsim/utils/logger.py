@@ -366,3 +366,44 @@ class LoggerManager:
         else:
             logger = self.get_logger(module)
             return logger.getEffectiveLevel()
+
+
+# LOGGER OF AN OBJECT ==================================================================
+
+class SwitchedLogger(logging.LoggerAdapter):
+    """Logger of an object that logs only while the 'log' attribute of the
+    object is set.
+
+    The loggers of PathSim are shared by their names and have one output,
+    so the objects that log through them, such as two simulations, cannot
+    switch them off for themselves. This adapter passes the messages of
+    its owner on to the shared logger while the owner logs.
+
+    Parameters
+    ----------
+    logger : logging.Logger
+        shared logger that receives the messages
+    owner : object
+        object with a 'log' attribute, which is read for every message
+    """
+
+    def __init__(self, logger, owner):
+        super().__init__(logger, {})
+        self.owner = owner
+
+
+    def isEnabledFor(self, level):
+        """Check if a message of a level is logged, which needs the owner
+        to log.
+
+        Parameters
+        ----------
+        level : int
+            logging level of the message
+
+        Returns
+        -------
+        bool
+            True if the owner logs and the shared logger logs the level
+        """
+        return bool(self.owner.log) and super().isEnabledFor(level)

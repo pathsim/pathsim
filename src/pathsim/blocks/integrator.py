@@ -57,6 +57,9 @@ class Integrator(Block):
         initial value of integrator
     """
 
+    #continuous states, integrated by the engine from 'initial_value'
+    is_dynamic = True
+
     def __init__(self, initial_value=0.0):
         super().__init__()
 
