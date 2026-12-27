@@ -609,6 +609,26 @@ class TestSimulationRunBoundaries(unittest.TestCase):
                 self.assertEqual(simulation.dt, dt)
 
 
+    def test_adaptive_run_stops_at_requested_endpoint(self):
+        for duration, dt_min, event_time in [(0.025, 1e-8, None), (0.105, 0.01, 0.106)]:
+            with self.subTest(duration=duration, dt_min=dt_min):
+                source = Constant(1.0)
+                integrator = Integrator()
+                ticks = []
+                events = [] if event_time is None else [Schedule(t_start=event_time, func_act=ticks.append)]
+                simulation = Simulation(
+                    [source, integrator], [Connection(source, integrator)],
+                    events=events, Solver=RKCK54, dt=0.1, dt_min=dt_min, log=False
+                    )
+
+                simulation.run(duration)
+
+                self.assertAlmostEqual(simulation.time, duration)
+                self.assertAlmostEqual(integrator.outputs[0], duration)
+                self.assertEqual(ticks, [])
+                self.assertEqual(simulation.dt, 0.1)
+
+
     def test_streaming_run_stops_at_requested_endpoint(self):
         simulation = Simulation(dt=0.1, log=False)
         list(simulation.run_streaming(1.0, adaptive=False))
