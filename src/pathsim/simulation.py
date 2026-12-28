@@ -2360,11 +2360,11 @@ class Simulation:
             self._active = False
             return
 
-        #sampling states and inputs at 'self.time == starting_time'
-        self._sample(self.time, _dt)
-
         if _adaptive and self.time < end_time:
             _dt = min(_dt, end_time - self.time)
+
+        #sampling states and inputs at 'self.time == starting_time'
+        self._sample(self.time, _dt)
 
         #main simulation loop
         while self.time < end_time and self._active:

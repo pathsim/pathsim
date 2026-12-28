@@ -609,6 +609,20 @@ class TestSimulationRunBoundaries(unittest.TestCase):
                 self.assertEqual(simulation.dt, dt)
 
 
+    def test_initial_adaptive_noise_sample_uses_actual_step(self):
+        outputs = []
+        for dt in (0.1, 0.025):
+            noise = WhiteNoise(spectral_density=1, seed=42)
+            integrator = Integrator()
+            simulation = Simulation(
+                [noise, integrator], [Connection(noise, integrator)],
+                Solver=RKCK54, dt=dt, log=False
+            )
+            simulation.run(0.025)
+            self.assertAlmostEqual(simulation.time, 0.025)
+            outputs.append(integrator.outputs[0])
+        self.assertAlmostEqual(outputs[0], outputs[1], places=12)
+
     def test_adaptive_run_stops_at_requested_endpoint(self):
         for duration, dt_min, event_time in [(0.025, 1e-8, None), (0.105, 0.01, 0.106)]:
             with self.subTest(duration=duration, dt_min=dt_min):
