@@ -76,6 +76,20 @@ class Graph:
         # assemble dag and loops
         self._assemble()
 
+        self._structure_versions = [
+            (block, block._structure_revision) for block in self.blocks
+        ]
+
+
+    @property
+    def _structure_stale(self):
+        """A contained block or nested subsystem changed since assembly."""
+        return any(
+            block._structure_revision != version
+            or getattr(block, "_graph_stale", False)
+            for block, version in self._structure_versions
+        )
+
 
     def __bool__(self):
         return True
