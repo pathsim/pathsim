@@ -7,9 +7,15 @@
 
 # IMPORTS ===============================================================================
 
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 
 from matplotlib.backend_bases import FigureManagerBase
+
+
+# Matplotlib versions before 3.7 require a file path for packaged styles.
+DOCS_STYLE = str(Path(__file__).resolve().parent.parent / "docs.mplstyle")
 
 
 # FUNCTIONS =============================================================================

@@ -13,6 +13,8 @@ import unittest
 import numpy as np
 
 from pathsim.blocks.noise import WhiteNoise, PinkNoise
+from pathsim import Simulation, Connection
+from pathsim.blocks import Scope
 
 
 # TESTS ================================================================================
@@ -168,6 +170,23 @@ class TestWhiteNoise(unittest.TestCase):
         self.assertEqual(WN.outputs[0], 0.0)
 
 
+    def test_seeded_rerun_after_reset_reproduces_run(self):
+        """Test a seeded block repeats its noise sequence after a reset"""
+
+        for sampling_period in [None, 0.05]:
+            with self.subTest(sampling_period=sampling_period):
+                WN, Sco = WhiteNoise(seed=3, sampling_period=sampling_period), Scope()
+                Sim = Simulation([WN, Sco], [Connection(WN, Sco)], dt=0.01, log=False)
+
+                Sim.run(0.5)
+                _, data_a = Sco.read()
+                Sim.reset()
+                Sim.run(0.5)
+                _, data_b = Sco.read()
+
+                self.assertTrue(np.array_equal(data_a, data_b))
+
+
 class TestPinkNoise(unittest.TestCase):
     """
     Test the implementation of the 'PinkNoise' block class
@@ -314,6 +333,23 @@ class TestPinkNoise(unittest.TestCase):
 
         # Octave values should be reinitialized
         self.assertEqual(len(PN.octave_values), 8)
+
+
+    def test_seeded_rerun_after_reset_reproduces_run(self):
+        """Test a seeded block repeats its noise sequence after a reset"""
+
+        for sampling_period in [None, 0.05]:
+            with self.subTest(sampling_period=sampling_period):
+                PN, Sco = PinkNoise(seed=3, sampling_period=sampling_period), Scope()
+                Sim = Simulation([PN, Sco], [Connection(PN, Sco)], dt=0.01, log=False)
+
+                Sim.run(0.5)
+                _, data_a = Sco.read()
+                Sim.reset()
+                Sim.run(0.5)
+                _, data_b = Sco.read()
+
+                self.assertTrue(np.array_equal(data_a, data_b))
 
 
 # RUN TESTS LOCALLY ====================================================================
