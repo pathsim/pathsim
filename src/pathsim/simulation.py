@@ -2364,7 +2364,7 @@ class Simulation:
                     break
                 for event in startup_events:
                     event.resolve(self.time)
-                    self._update(self.time)
+                self._update(self.time)
                 detected_events.extend(startup_events)
             else:
                 raise ConvergenceError("Discrete startup state did not converge")

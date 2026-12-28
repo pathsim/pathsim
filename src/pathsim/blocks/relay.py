@@ -26,6 +26,15 @@ class _RunStart(Event):
 
     run_start = True
 
+    def __init__(self, func_state, **kwargs):
+        super().__init__(**kwargs)
+        self.func_state = func_state
+        self.initial_value = func_state()
+
+    def buffer(self, t):
+        self.initial_value = self.func_state()
+        super().buffer(t)
+
     def detect(self, t):
         _, _t = self._history
         if t == _t and self.func_evt(t):
@@ -47,7 +56,8 @@ class Relay(Block):
     After initial events propagate at the start of a run, the state follows the
     input: `value_up` if it is at or above `threshold_up`, `value_down` if it is
     at or below `threshold_down`, and the current state (initially `value_down`) if the
-    input is between the thresholds.
+    input is between the thresholds. Startup settling retains the state from
+    the beginning of the run in that band, not a transient startup value.
 
     Examples
     --------
@@ -118,11 +128,17 @@ class Relay(Block):
                 return self.value_up
             if self.inputs[0] <= self.threshold_down:
                 return self.value_down
-            return self.outputs[0]
+            return start_event.initial_value
         def _start_check(t):
             return _start_value() != self.outputs[0]
         def _start_set(t):
             self.outputs[0] = _start_value()
+
+        start_event = _RunStart(
+            func_state=lambda: self.outputs[0],
+            func_evt=_start_check,
+            func_act=_start_set
+        )
 
         # internal events for transition detection
         self.events = [
@@ -134,10 +150,7 @@ class Relay(Block):
                 func_evt=_check(self.threshold_down),
                 func_act=_set(self.value_down)
                 ),
-            _RunStart(
-                func_evt=_start_check,
-                func_act=_start_set
-                ),
+            start_event,
             ]
 
         # start in the lower relay state

@@ -184,6 +184,22 @@ class TestRelay(unittest.TestCase):
         Sim.run(1)
         self.assertEqual(R.outputs[0], 0.0)
 
+    def test_startup_hysteresis_is_independent_of_block_order(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                source = Constant(5)
+                first = Relay(value_down=2, value_up=0.5)
+                last = Relay()
+                chain = [source, first, last]
+                sim = Simulation(
+                    list(reversed(chain)) if reverse else chain,
+                    [Connection(source, first), Connection(first, last)],
+                    dt=0.1, log=False
+                )
+                sim.run(0.3)
+                self.assertEqual(first.outputs[0], 0.5)
+                self.assertEqual(last.outputs[0], 0)
+
     def test_initial_step_propagates_through_relays(self):
 
         for count in (1, 2):
