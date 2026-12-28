@@ -1186,39 +1186,6 @@ class TestSimulationRuntimeMutation(unittest.TestCase):
     """Test runtime mutation of simulation components (add/remove blocks,
     connections, events) and lazy graph rebuild via _graph_dirty flag."""
 
-    def test_enabled_child_preserves_parent_loop_after_len(self):
-        from pathsim import Interface, Subsystem
-
-        for depth in (1, 2):
-            for inspect_child in (False, True):
-                with self.subTest(depth=depth, inspect_child=inspect_child):
-                    amp = Amplifier(1)
-                    amp.off()
-                    nested = amp
-                    subsystems = []
-                    for _ in range(depth):
-                        interface = Interface()
-                        nested = Subsystem(
-                            [interface, nested],
-                            [Connection(interface, nested), Connection(nested, interface)]
-                        )
-                        subsystems.append(nested)
-                    source, adder, half = Constant(1), Adder(), Amplifier(0.5)
-                    sim = Simulation(
-                        [source, adder, nested, half],
-                        [Connection(source, adder[0]), Connection(adder, nested),
-                         Connection(nested, half), Connection(half, adder[1])],
-                        dt=0.1, log=False
-                    )
-                    sim.run(0.2)
-                    amp.on()
-                    if inspect_child:
-                        for subsystem in subsystems:
-                            self.assertEqual(len(subsystem), 1)
-                    sim.run(0.2)
-                    self.assertTrue(sim.graph.has_loops)
-                    self.assertAlmostEqual(adder.outputs[0], 2.0, places=7)
-
     def setUp(self):
         """Set up a simple system: Src -> Int -> Sco"""
         self.Src = Source(lambda t: 1.0)
@@ -1497,6 +1464,39 @@ class TestSimulationRuntimeMutation(unittest.TestCase):
         # Integration result should reflect the change
         time, data = self.Sco.read()
         self.assertGreater(len(time), 0)
+
+    def test_enabled_child_preserves_parent_loop_after_len(self):
+        from pathsim import Interface, Subsystem
+
+        for depth in (1, 2):
+            for inspect_child in (False, True):
+                with self.subTest(depth=depth, inspect_child=inspect_child):
+                    amp = Amplifier(1)
+                    amp.off()
+                    nested = amp
+                    subsystems = []
+                    for _ in range(depth):
+                        interface = Interface()
+                        nested = Subsystem(
+                            [interface, nested],
+                            [Connection(interface, nested), Connection(nested, interface)]
+                        )
+                        subsystems.append(nested)
+                    source, adder, half = Constant(1), Adder(), Amplifier(0.5)
+                    sim = Simulation(
+                        [source, adder, nested, half],
+                        [Connection(source, adder[0]), Connection(adder, nested),
+                         Connection(nested, half), Connection(half, adder[1])],
+                        dt=0.1, log=False
+                    )
+                    sim.run(0.2)
+                    amp.on()
+                    if inspect_child:
+                        for subsystem in subsystems:
+                            self.assertEqual(len(subsystem), 1)
+                    sim.run(0.2)
+                    self.assertTrue(sim.graph.has_loops)
+                    self.assertAlmostEqual(adder.outputs[0], 2.0, places=7)
 
     def test_block_on_during_run_passes_input_through(self):
         """A block switched on by an event is scheduled with its passthrough"""
