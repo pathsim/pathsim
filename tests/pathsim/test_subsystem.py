@@ -15,11 +15,12 @@ import numpy as np
 from pathsim.subsystem import Subsystem, Interface
 
 #for testing
-from pathsim.blocks import Block, Integrator, Amplifier, Constant, Scope
+from pathsim.blocks import Block, Integrator, Amplifier, Constant, Scope, Adder
 from pathsim.blocks.dynsys import DynamicalSystem
 from pathsim.connection import Connection
 from pathsim.simulation import Simulation
 from pathsim.solvers import SSPRK22
+from pathsim.utils.mutable import mutable
 
 
 # TESTS ================================================================================
@@ -42,6 +43,41 @@ class TestSubsystem(unittest.TestCase):
     """
     test implementation of the 'Subsystem' class
     """
+
+    def test_child_rebuild_preserves_parent_invalidation(self):
+        @mutable
+        class Passthrough(DynamicalSystem):
+            def __init__(self, enabled=False):
+                super().__init__(func_alg=lambda x, u, t: u if enabled else 0 * u)
+
+        for depth in (1, 2):
+            for inspect_child in (False, True):
+                with self.subTest(depth=depth, inspect_child=inspect_child):
+                    block = Passthrough()
+                    nested = block
+                    subsystems = []
+                    for _ in range(depth):
+                        interface = Interface()
+                        nested = Subsystem(
+                            [interface, nested],
+                            [Connection(interface, nested), Connection(nested, interface)]
+                        )
+                        subsystems.append(nested)
+                    source, adder, half = Constant(1), Adder(), Amplifier(0.5)
+                    sim = Simulation(
+                        [source, adder, nested, half],
+                        [Connection(source, adder[0]), Connection(adder, nested),
+                         Connection(nested, half), Connection(half, adder[1])],
+                        dt=0.1, log=False
+                    )
+                    sim.run(0.2)
+                    block.enabled = True
+                    if inspect_child:
+                        for subsystem in subsystems:
+                            self.assertEqual(len(subsystem), 1)
+                    sim.run(0.2)
+                    self.assertTrue(sim.graph.has_loops)
+                    self.assertAlmostEqual(adder.outputs[0], 2.0, places=7)
 
     def test_dynamical_system_without_solver(self):
         """Test nesting a custom dynamical system before solver assignment"""

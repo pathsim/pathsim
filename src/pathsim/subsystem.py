@@ -407,6 +407,7 @@ class Subsystem(Block):
 
         self.graph = Graph([*self.blocks, self.interface], self.connections)
         self._graph_dirty = False
+        self._structure_changed()
         self._structure_version = Block._structure_version
 
         #create boosters for loop closing connections
