@@ -24,7 +24,7 @@ def _linear_problem(n=6, seed=0):
     newton step lands on the exact fixed point x* = (I - J)^-1 b."""
     rng = np.random.default_rng(seed)
     J = sp.random(n, n, density=0.3, random_state=seed, format="csr") * 0.4
-    J = (J + sp.diags(-rng.uniform(0.5, 2.0, n))).tocsr()
+    J = (J + sp.diags_array(-rng.uniform(0.5, 2.0, n))).tocsr()
     b = rng.normal(size=n)
     x_star = np.linalg.solve(np.eye(n) - J.toarray(), b)
     return J, b, x_star
@@ -154,7 +154,7 @@ class TestNewtonAnderson(unittest.TestCase):
 
     def test_singular_sparse_newton_matrix(self):
         #J = I makes the newton matrix J - I exactly singular, no crash, finite result
-        J = sp.identity(4, format="csr")
+        J = sp.eye_array(4, format="csr")
         x = np.ones(4)
         g = x + 0.5
 
@@ -172,17 +172,17 @@ class TestNewtonAnderson(unittest.TestCase):
 class TestFactorizeSparse(unittest.TestCase):
 
     def test_regular_matrix(self):
-        A = sp.csc_matrix(np.array([[2.0, 1.0], [0.0, 3.0]]))
+        A = sp.csc_array(np.array([[2.0, 1.0], [0.0, 3.0]]))
         lu = _factorize_sparse(A)
         np.testing.assert_allclose(lu.solve(np.array([3.0, 3.0])), np.linalg.solve(A.toarray(), [3.0, 3.0]))
 
     def test_empty_and_zero_matrix(self):
-        self.assertIsNone(_factorize_sparse(sp.csc_matrix((0, 0))))
-        self.assertIsNone(_factorize_sparse(sp.csc_matrix((3, 3))))
+        self.assertIsNone(_factorize_sparse(sp.csc_array((0, 0))))
+        self.assertIsNone(_factorize_sparse(sp.csc_array((3, 3))))
 
     def test_exactly_singular_matrix(self):
         #structurally singular: a zero column, SuperLU raises
-        A = sp.csc_matrix(np.array([[1.0, 0.0], [1.0, 0.0]]))
+        A = sp.csc_array(np.array([[1.0, 0.0], [1.0, 0.0]]))
         self.assertIsNone(_factorize_sparse(A))
 
     def test_numerically_singular_matrix(self):
@@ -191,18 +191,18 @@ class TestFactorizeSparse(unittest.TestCase):
         self.assertIsNone(_factorize_sparse(A))
 
         #exactly rank deficient is rejected as well
-        A = sp.csc_matrix(np.array([[1.0, 2.0], [2.0, 4.0]]))
+        A = sp.csc_array(np.array([[1.0, 2.0], [2.0, 4.0]]))
         self.assertIsNone(_factorize_sparse(A))
 
     def test_nearly_singular_but_regular(self):
-        A = sp.csc_matrix(np.diag([1.0, 1e-6]))
+        A = sp.csc_array(np.diag([1.0, 1e-6]))
         self.assertIsNotNone(_factorize_sparse(A))
 
 
 class TestOperatorSparse(unittest.TestCase):
 
     def test_sparse_linearization(self):
-        A = sp.csr_matrix(np.array([[-1.0, 0.5], [0.0, -2.0]]))
+        A = sp.csr_array(np.array([[-1.0, 0.5], [0.0, -2.0]]))
         op = Operator(func=lambda x: A @ x, jac=lambda x: A)
         x0 = np.array([1.0, 2.0])
         op.linearize(x0)
@@ -226,8 +226,8 @@ class TestOperatorSparse(unittest.TestCase):
 class TestDynamicOperatorSparse(unittest.TestCase):
 
     def test_sparse_linearization(self):
-        A = sp.csr_matrix(np.array([[-1.0, 0.5], [0.0, -2.0]]))
-        Bm = sp.csr_matrix(np.array([[1.0], [0.0]]))
+        A = sp.csr_array(np.array([[-1.0, 0.5], [0.0, -2.0]]))
+        Bm = sp.csr_array(np.array([[1.0], [0.0]]))
         op = DynamicOperator(
             func=lambda x, u, t: A @ x + Bm @ u,
             jac_x=lambda x, u, t: A,

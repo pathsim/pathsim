@@ -16,7 +16,7 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 requires-python = ">=3.8"
-dependencies = ["numpy>=1.15", "matplotlib>=3.1", "scipy>=1.2"]
+dependencies = ["numpy>=1.15", "matplotlib>=3.1", "scipy>=1.8"]
 
 [project.optional-dependencies]
 # Both `rf` and `fmi` are deprecated as of v0.22 — the corresponding blocks
