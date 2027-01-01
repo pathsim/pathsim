@@ -341,21 +341,23 @@ class TestDelayInitialValue(unittest.TestCase):
 
     def test_first_sample_arrival_for_delay_added_after_start(self):
 
-        source = Constant(5.0)
-        sim = Simulation([source], dt=0.1, log=False)
-        sim.run(0.1, adaptive=False)
+        for start in (0.1, 0.2, 0.6):
+            with self.subTest(start=start):
+                source = Constant(5.0)
+                sim = Simulation([source], dt=0.1, log=False)
+                sim.run(start, adaptive=False)
 
-        delay = Delay(tau=0.4, initial_value=-1.0)
-        scope = Scope()
-        sim.add_block(delay)
-        sim.add_block(scope)
-        sim.add_connection(Connection(source, delay))
-        sim.add_connection(Connection(delay, scope))
-        sim.run(0.5, adaptive=False)
+                delay = Delay(tau=0.4, initial_value=-1.0)
+                scope = Scope()
+                sim.add_block(delay)
+                sim.add_block(scope)
+                sim.add_connection(Connection(source, delay))
+                sim.add_connection(Connection(delay, scope))
+                sim.run(0.5, adaptive=False)
 
-        times, (values,) = scope.read()
-        np.testing.assert_allclose(times[-3:], [0.4, 0.5, 0.6])
-        np.testing.assert_array_equal(values[-3:], [-1.0, 5.0, 5.0])
+                times, (values,) = scope.read()
+                np.testing.assert_allclose(times[-3:], [start + dt for dt in (0.3, 0.4, 0.5)])
+                np.testing.assert_array_equal(values[-3:], [-1.0, 5.0, 5.0])
 
 
     def test_vector(self):
