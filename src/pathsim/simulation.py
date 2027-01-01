@@ -2360,6 +2360,9 @@ class Simulation:
             self._active = False
             return
 
+        if _adaptive and self.time < end_time:
+            _dt = min(_dt, end_time - self.time)
+
         #sampling states and inputs at 'self.time == starting_time'
         self._sample(self.time, _dt)
 
@@ -2402,12 +2405,9 @@ class Simulation:
                 if _dt_evt is not None and _dt_evt < _dt:
                     _dt = _dt_evt
 
-                #rescale if in danger of overshooting 'end_time' at next step
-                if self.time + _dt > end_time:
-                    _dt = end_time - self.time
-
-                #apply bounds to timestep after rescale
+                #apply timestep bounds, but allow a shorter step to land on the endpoint
                 _dt = np.clip(_dt, self._dt_min_at(self.time), self.dt_max)
+                _dt = min(_dt, end_time - self.time)
 
             #compute simulation progress
             progress = np.clip((self.time - start_time) / duration, 0.0, 1.0)
@@ -2439,7 +2439,8 @@ class Simulation:
         Parameters
         ----------
         duration : float
-            simulation time (in time units)
+            simulation time (in time units). The final adaptive step may be
+            shorter than 'dt_min' to reach the requested endpoint.
         reset : bool
             reset the simulation before running (default False)
         adaptive : bool
