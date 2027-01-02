@@ -82,7 +82,16 @@ class Switch(Block):
         switch_state : int, None
             switch state / input port selection
         """
+        self._set_switch_state(switch_state)
+
+
+    def _set_switch_state(self, switch_state):
+        #selecting or deselecting a port changes the algebraic passthrough,
+        #the graphs of the simulation and subsystems have to be rebuilt then
+        passthrough = len(self)
         self.switch_state = switch_state
+        if len(self) != passthrough:
+            self._structure_changed()
 
 
     def to_checkpoint(self, prefix, recordings=False):
@@ -93,7 +102,7 @@ class Switch(Block):
 
     def load_checkpoint(self, prefix, json_data, npz):
         super().load_checkpoint(prefix, json_data, npz)
-        self.switch_state = json_data.get("switch_state", None)
+        self._set_switch_state(json_data.get("switch_state", None))
 
     def update(self, t):
         """Update switch output depending on inputs and switch state.

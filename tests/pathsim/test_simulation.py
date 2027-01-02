@@ -1220,6 +1220,39 @@ class TestSimulationRuntimeMutation(unittest.TestCase):
     """Test runtime mutation of simulation components (add/remove blocks,
     connections, events) and lazy graph rebuild via _graph_dirty flag."""
 
+    def test_selected_child_preserves_parent_loop_after_len(self):
+        from pathsim import Interface, Subsystem
+        from pathsim.blocks import Switch
+
+        for depth in (1, 2):
+            for inspect_child in (False, True):
+                with self.subTest(depth=depth, inspect_child=inspect_child):
+                    switch = Switch()
+                    nested = switch
+                    subsystems = []
+                    for _ in range(depth):
+                        interface = Interface()
+                        nested = Subsystem(
+                            [interface, nested],
+                            [Connection(interface, nested), Connection(nested, interface)]
+                        )
+                        subsystems.append(nested)
+                    source, adder, half = Constant(1), Adder(), Amplifier(0.5)
+                    sim = Simulation(
+                        [source, adder, nested, half],
+                        [Connection(source, adder[0]), Connection(adder, nested),
+                         Connection(nested, half), Connection(half, adder[1])],
+                        dt=0.1, log=False
+                    )
+                    sim.run(0.2)
+                    switch.select(0)
+                    if inspect_child:
+                        for subsystem in subsystems:
+                            self.assertEqual(len(subsystem), 1)
+                    sim.run(0.2)
+                    self.assertTrue(sim.graph.has_loops)
+                    self.assertAlmostEqual(adder.outputs[0], 2.0, places=7)
+
     def setUp(self):
         """Set up a simple system: Src -> Int -> Sco"""
         self.Src = Source(lambda t: 1.0)
@@ -1235,6 +1268,41 @@ class TestSimulationRuntimeMutation(unittest.TestCase):
             dt=0.01,
             log=False
         )
+
+    def test_other_simulation_mutation_preserves_nested_graph_inputs(self):
+        from pathsim import Interface, Subsystem
+
+        for depth in (0, 1, 2):
+            with self.subTest(depth=depth):
+                source, amp, scope = Constant(7), Amplifier(1), Scope()
+                connection = Connection(source, amp)
+                blocks = [source, amp]
+                connections = [connection]
+                output = amp
+                for _ in range(depth):
+                    interface = Interface()
+                    subsystem = Subsystem(
+                        [interface, *blocks],
+                        [*connections, Connection(output, interface)]
+                    )
+                    blocks, connections, output = [subsystem], [], subsystem
+                sim = Simulation(
+                    [*blocks, scope], [*connections, Connection(output, scope)],
+                    dt=0.1, log=False
+                )
+                other_source, other_amp = Constant(3), Amplifier(1)
+                other = Simulation(
+                    [other_source, other_amp], [Connection(other_source, other_amp)],
+                    dt=0.1, log=False
+                )
+                sim.run(0.2)
+                connection.off()
+                other_amp.gain = 2
+                sim.run(0.2)
+                other.run(0.2)
+                _, data = scope.read()
+                self.assertTrue(np.all(data[0] == 7))
+                self.assertEqual(other_amp.outputs[0], 6)
 
     def test_graph_dirty_after_add_block(self):
         """Adding a block after init marks graph dirty"""

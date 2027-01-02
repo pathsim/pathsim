@@ -119,6 +119,7 @@ class Block:
     #counter of structural changes of existing blocks, shared by all blocks,
     #see '_structure_changed'
     _structure_version = 0
+    _structure_revision = 0
 
     #blocks with a switching, discontinuous or non deterministic characteristic
     #set this to 'False' and are rejected by 'to_statespace'
@@ -226,10 +227,10 @@ class Block:
         simulation or subsystem, such as a reinitialization that changes its
         registers, ports or algebraic passthrough.
 
-        Simulations and subsystems compare the shared structure version with
-        the one their graph was assembled at and rebuild the graph on the next
-        evaluation, as after adding or removing a block.
+        The shared version signals that graphs need to check their blocks'
+        revisions. Only graphs containing a changed block are rebuilt.
         """
+        self._structure_revision += 1
         Block._structure_version += 1
 
 
