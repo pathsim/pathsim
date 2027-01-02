@@ -100,6 +100,17 @@ class TestAdaptiveBuffer(unittest.TestCase):
             np.testing.assert_array_equal(buffer.get(5*d), y0)
 
 
+    def test_interp_at_first_sample(self):
+
+        buffer = AdaptiveBuffer(0.4, initial_value=-1)
+        self.assertEqual(buffer.interp(0.2), -1)
+
+        buffer.add(0.2, 5)
+        buffer.add(0.4, 7)
+        self.assertEqual(buffer.interp(0.1), -1)
+        self.assertEqual(buffer.interp(0.2), 5)
+
+
     def test_first_arrival_roundoff(self):
 
         for scale in (1e-12, 1.0, 1e6):
