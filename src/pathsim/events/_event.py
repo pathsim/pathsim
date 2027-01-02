@@ -56,7 +56,11 @@ class Event:
         tracking the event times
     _active : bool
         flag that sets event active or inactive
+    run_start : bool
+        settle after ordinary initial events, iterating until startup converges
     """
+
+    run_start = False
 
     def __init__(
         self, 
