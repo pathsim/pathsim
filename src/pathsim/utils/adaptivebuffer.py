@@ -12,6 +12,7 @@
 
 import numpy as np
 
+from sys import float_info
 from collections import deque
 from bisect import bisect_left
 
@@ -93,9 +94,11 @@ class AdaptiveBuffer:
             interpolated value
         """
 
-        #empty or time too small -> return initial value
-        if not self.buffer_t or t <= self.buffer_t[0]:
+        #empty or before the first sample -> return initial value
+        if not self.buffer_t or t < self.buffer_t[0]:
             return self.initial_value
+        if t == self.buffer_t[0]:
+            return self.buffer_v[0]
         
         #requested time too large -> return last value
         if t >= self.buffer_t[-1]:
@@ -119,7 +122,28 @@ class AdaptiveBuffer:
         t : float
             time for lookup with delay
         """
-        return self.interp(t - self.delay)
+        if not self.buffer_t:
+            return self.initial_value
+
+        first_time = self.buffer_t[0]
+        # A positive delay can round away entirely on a large clock.
+        if t <= first_time and self.delay > 0:
+            return self.initial_value
+
+        arrival = first_time + self.delay
+        if t <= arrival:
+            # Repeated steps can fall short of first_time + delay (e.g.
+            # 0.6 vs 0.2 + 0.4). Budget one rounding error per stored step
+            # plus the addition, capped relative to the delay for large clocks.
+            scale = max(abs(first_time), abs(arrival), self.delay)
+            roundoff = (len(self.buffer_t) + 1) * float_info.epsilon * scale
+            tolerance = min(roundoff, 4 * float_info.epsilon ** 0.5 * self.delay)
+            if arrival - t > tolerance:
+                return self.initial_value
+            return self.buffer_v[0]
+
+        # Subtracting the delay can also round below the first timestamp.
+        return self.interp(max(first_time, t - self.delay))
 
 
     def clear(self):

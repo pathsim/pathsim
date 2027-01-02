@@ -17,7 +17,7 @@ import numpy as np
 from pathsim.blocks.delay import Delay
 from pathsim.utils.adaptivebuffer import AdaptiveBuffer
 from pathsim import Simulation, Connection
-from pathsim.blocks import Adder, Amplifier, Scope, Source
+from pathsim.blocks import Adder, Amplifier, Constant, Scope, Source
 from pathsim.solvers import EUF, RK4, RKBS32, SSPRK22
 
 from tests.pathsim.blocks._embedding import Embedding
@@ -320,6 +320,44 @@ class TestDelayInitialValue(unittest.TestCase):
                 t, (y,) = scope.read()
                 np.testing.assert_array_equal(y[t < 0.95], y0)
                 np.testing.assert_array_equal(y[t > 1.05], 5.0)
+
+
+    def test_continuous_first_sample_arrives_at_delay(self):
+
+        source = Source(lambda t: 5.0)
+        delay = Delay(tau=0.5, initial_value=-1.0)
+        scope = Scope()
+        sim = Simulation(
+            [source, delay, scope],
+            [Connection(source, delay), Connection(delay, scope)],
+            dt=0.25, log=False
+            )
+        sim.run(1.0, adaptive=False)
+
+        times, (values,) = scope.read()
+        np.testing.assert_array_equal(times, [0.0, 0.25, 0.5, 0.75, 1.0])
+        np.testing.assert_array_equal(values, [-1.0, -1.0, 5.0, 5.0, 5.0])
+
+
+    def test_first_sample_arrival_for_delay_added_after_start(self):
+
+        for start in (0.1, 0.2, 0.6):
+            with self.subTest(start=start):
+                source = Constant(5.0)
+                sim = Simulation([source], dt=0.1, log=False)
+                sim.run(start, adaptive=False)
+
+                delay = Delay(tau=0.4, initial_value=-1.0)
+                scope = Scope()
+                sim.add_block(delay)
+                sim.add_block(scope)
+                sim.add_connection(Connection(source, delay))
+                sim.add_connection(Connection(delay, scope))
+                sim.run(0.5, adaptive=False)
+
+                times, (values,) = scope.read()
+                np.testing.assert_allclose(times[-3:], [start + dt for dt in (0.3, 0.4, 0.5)])
+                np.testing.assert_array_equal(values[-3:], [-1.0, 5.0, 5.0])
 
 
     def test_vector(self):
